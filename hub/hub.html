@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111315">
+<title>Remote Desk</title>
+<style>
+  :root { --bg: #111315; --panel: #1b1e21; --line: #2c3035; --text: #e8eaed; --dim: #9aa0a6; --accent: #4c8dff; }
+  * { box-sizing: border-box; }
+  html, body { min-height: 100%; margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  button, input { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
+  main { max-width: 420px; margin: 0 auto;
+    padding: max(48px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) 24px max(24px, env(safe-area-inset-left)); }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 16px; }
+  form { display: flex; flex-direction: column; gap: 12px; }
+  input { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; outline: none; }
+  input:focus { border-color: var(--accent); }
+  .primary { background: var(--accent); border: 0; border-radius: 8px; padding: 12px; font-weight: 600; color: #fff; cursor: pointer; }
+  #error { color: #ff7b72; min-height: 20px; font-size: 13px; }
+  .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  .head h1 { margin: 0; }
+  .plain { background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  a.device { display: flex; align-items: center; gap: 12px; padding: 14px; margin-bottom: 10px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 10px; color: inherit; text-decoration: none; }
+  a.device:hover { border-color: var(--dim); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #6b7075; flex: none; }
+  .on .dot { background: #3fb950; }
+  .name { font-weight: 600; }
+  .state { color: var(--dim); font-size: 13px; }
+  .off { opacity: 0.6; }
+  .row { display: flex; gap: 10px; margin-bottom: 10px; }
+  .row a.device { flex: 1; margin-bottom: 0; min-width: 0; }
+  .fast { flex: none; background: var(--accent); border: 0; border-radius: 10px; padding: 0 16px; font-weight: 600; color: #fff; cursor: pointer; }
+  .hint { color: var(--dim); font-size: 13px; margin-top: 14px; }
+  #empty { color: var(--dim); }
+</style>
+</head>
+<body>
+<main>
+  <div id="login" hidden>
+    <h1>Remote Desk</h1>
+    <form id="loginForm">
+      <input id="password" type="password" placeholder="Password" autocomplete="current-password" required>
+      <input id="code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" placeholder="6-digit code from your authenticator app" autocomplete="one-time-code" required>
+      <button class="primary" type="submit">Log in</button>
+      <div id="error"></div>
+    </form>
+  </div>
+
+  <div id="list" hidden>
+    <div class="head">
+      <h1>Your computers</h1>
+      <button id="outBtn" class="plain" type="button">Log out</button>
+    </div>
+    <div id="devices"></div>
+    <div id="empty" hidden>No computers yet.</div>
+    <div id="hint" class="hint" hidden>Fast connects straight to the computer over Tailscale. It shows when Tailscale is on, on this device.</div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let timer = null;
+
+function showLogin() { clearInterval(timer); $('list').hidden = true; $('login').hidden = false; $('password').focus(); }
+function showList() { $('login').hidden = true; $('list').hidden = false; clearInterval(timer); timer = setInterval(refresh, 5000); }
+
+// Which direct (Tailscale) addresses this device can reach right now. Checked in the background.
+const reachable = {};
+function probe(direct) {
+  if (reachable[direct] === 'checking') return;
+  const was = reachable[direct];
+  reachable[direct] = 'checking';
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 4000);
+  fetch(direct + '/session', { mode: 'no-cors', cache: 'no-store', signal: ctl.signal })
+    .then(() => { reachable[direct] = true; }, () => { reachable[direct] = false; })
+    .finally(() => { clearTimeout(timer); if (reachable[direct] !== was) refresh(); });
+}
+/** Asks the hub for a one-minute sign-in ticket and posts it to the computer's direct address. */
+async function openFast(id) {
+  const r = await fetch('/api/direct/' + id, { method: 'POST' });
+  if (!r.ok) return;
+  const { url, ticket } = await r.json();
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = url;
+  const field = document.createElement('input');
+  field.type = 'hidden'; field.name = 't'; field.value = ticket;
+  form.append(field);
+  document.body.append(form);
+  form.submit();
+}
+
+async function refresh() {
+  let r;
+  try { r = await fetch('/api/devices'); } catch { return; }
+  if (r.status === 401) return showLogin();
+  if (!r.ok) return;
+  const devices = await r.json();
+  showList();
+  const box = $('devices');
+  box.textContent = '';
+  let anyFast = false;
+  for (const d of devices) {
+    const a = document.createElement('a');
+    a.className = 'device ' + (d.online ? 'on' : 'off');
+    a.href = '/view/' + d.id;
+    const dot = document.createElement('span'); dot.className = 'dot';
+    const text = document.createElement('div');
+    const name = document.createElement('div'); name.className = 'name'; name.textContent = d.name;
+    const state = document.createElement('div'); state.className = 'state'; state.textContent = d.online ? 'Online' : 'Offline';
+    text.append(name, state);
+    a.append(dot, text);
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.append(a);
+    if (d.online && d.direct) {
+      if (reachable[d.direct] === true) {
+        const fast = document.createElement('button');
+        fast.type = 'button'; fast.className = 'fast'; fast.textContent = 'Fast';
+        fast.title = 'Connect straight to this computer over Tailscale';
+        fast.addEventListener('click', () => openFast(d.id));
+        row.append(fast);
+        anyFast = true;
+      }
+      probe(d.direct);
+    }
+    box.append(row);
+  }
+  $('hint').hidden = !anyFast;
+  $('empty').hidden = devices.length > 0;
+}
+
+$('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('error').textContent = '';
+  try {
+    const r = await fetch('/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: $('password').value, code: $('code').value }) });
+    if (r.ok) { $('password').value = ''; $('code').value = ''; return refresh(); }
+    $('error').textContent = (await r.json()).error || 'Login failed';
+  } catch { $('error').textContent = 'Cannot reach the hub'; }
+});
+$('outBtn').addEventListener('click', async () => { await fetch('/logout', { method: 'POST' }); showLogin(); });
+
+refresh();
+</script>
+</body>
+</html>

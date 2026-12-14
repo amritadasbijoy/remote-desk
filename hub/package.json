@@ -1,0 +1,7 @@
+{
+  "name": "remote-desk-hub",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": { "start": "node hub.js" },
+  "dependencies": { "ws": "^8.23.2" }
+}

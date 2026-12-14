@@ -1,0 +1,12 @@
+{
+  "name": "remote-desk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Personal remote desktop: Mac host with a browser viewer",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.23.2"
+  }
+}

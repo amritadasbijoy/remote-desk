@@ -1,0 +1,156 @@
+import SwiftUI
+import WebKit
+
+/// Shows the host page full screen. If it cannot load, offers Retry and Change address.
+struct ViewerView: View {
+    let url: URL
+    let onChangeAddress: () -> Void
+    @State private var problem: String?
+    @State private var reload = 0
+    @State private var loading = true
+
+    var body: some View {
+        ZStack {
+            Color.black
+            HostPage(url: url, reload: reload) { problem = $0; loading = false }
+            if loading {
+                VStack(spacing: 12) {
+                    ProgressView().tint(.white)
+                    Text("Connecting...").foregroundStyle(.white)
+                    Text(url.host ?? "").font(.footnote).foregroundStyle(.gray)
+                }
+            }
+            if let problem {
+                VStack(spacing: 14) {
+                    Text("Cannot connect").font(.headline)
+                    Text(problem).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Text(url.absoluteString).font(.footnote.monospaced())
+                    HStack(spacing: 12) {
+                        Button("Change address", action: onChangeAddress).buttonStyle(.bordered)
+                        Button("Retry") { self.problem = nil; loading = true; reload += 1 }.buttonStyle(.borderedProminent)
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(.systemBackground))
+            }
+        }
+        .ignoresSafeArea()
+        .statusBarHidden()
+        .persistentSystemOverlays(.hidden)
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }   // keep the phone awake while viewing
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+    }
+}
+
+/// iOS puts a bar with arrows and a tick above the keyboard for web pages. It only wastes space here,
+/// so the web view's inner text view is given a subclass that reports no such bar.
+private final class NoKeyboardBar: NSObject {
+    @objc var inputAccessoryView: AnyObject? { nil }
+}
+extension WKWebView {
+    func hideKeyboardBar() {
+        guard let content = scrollView.subviews.first(where: { String(describing: type(of: $0)).hasPrefix("WKContent") }),
+              let base: AnyClass = object_getClass(content) else { return }
+        let name = "\(NSStringFromClass(base))_NoKeyboardBar"
+        var replacement: AnyClass? = NSClassFromString(name)
+        if replacement == nil, let made = objc_allocateClassPair(base, name, 0),
+           let method = class_getInstanceMethod(NoKeyboardBar.self, #selector(getter: NoKeyboardBar.inputAccessoryView)) {
+            class_addMethod(made, #selector(getter: UIResponder.inputAccessoryView), method_getImplementation(method), method_getTypeEncoding(method))
+            objc_registerClassPair(made)
+            replacement = made
+        }
+        if let replacement { object_setClass(content, replacement) }
+    }
+}
+
+struct HostPage: UIViewRepresentable {
+    let url: URL
+    let reload: Int
+    let onResult: (String?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onResult: onResult) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        // The page asks the app for three things a web view cannot do alone: share a file, read and set the clipboard.
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(context.coordinator, name: "rd")
+        let view = WKWebView(frame: .zero, configuration: config)
+        context.coordinator.webView = view
+        context.coordinator.homeHost = url.host?.lowercased() ?? ""
+        view.hideKeyboardBar()
+        view.navigationDelegate = context.coordinator
+        view.isOpaque = false
+        view.backgroundColor = .black
+        view.scrollView.isScrollEnabled = false   // the page handles all touches itself
+        view.scrollView.bounces = false
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        context.coordinator.loaded = reload
+        view.load(URLRequest(url: url, timeoutInterval: 10))
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {
+        if context.coordinator.loaded != reload {
+            context.coordinator.loaded = reload
+            view.load(URLRequest(url: url, timeoutInterval: 10))
+        }
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        let onResult: (String?) -> Void
+        var loaded = 0
+        var homeHost = ""
+        weak var webView: WKWebView?
+
+        /// Messages from the page: {action: "save", name, data(base64)}, {action: "paste"}, {action: "copy", text}.
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
+            switch action {
+            case "copy":
+                if let text = body["text"] as? String { UIPasteboard.general.string = text }
+            case "paste":
+                let text = UIPasteboard.general.string ?? ""
+                guard let data = try? JSONSerialization.data(withJSONObject: [text]),
+                      let json = String(data: data, encoding: .utf8) else { return }
+                webView?.evaluateJavaScript("window.onNativePaste && window.onNativePaste(\(json)[0])")
+            case "save":
+                guard let name = body["name"] as? String, let b64 = body["data"] as? String,
+                      let data = Data(base64Encoded: b64) else { return }
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("RemoteDesk", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let safe = (name as NSString).lastPathComponent
+                let url = dir.appendingPathComponent(safe.isEmpty ? "file" : safe)
+                do { try data.write(to: url) } catch { return }
+                share(url)
+            default:
+                break
+            }
+        }
+
+        /// Opens the iOS share sheet for a file (Save to Files, Mail, WhatsApp...).
+        private func share(_ url: URL) {
+            guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+                  var top = scene.keyWindow?.rootViewController else { return }
+            while let presented = top.presentedViewController { top = presented }
+            let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            sheet.popoverPresentationController?.sourceView = webView
+            top.present(sheet, animated: true)
+        }
+        init(onResult: @escaping (String?) -> Void) { self.onResult = onResult }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onResult(nil) }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            onResult(error.localizedDescription)
+        }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            onResult(error.localizedDescription)
+        }
+        // Stay on Remote Desk pages: the address the app was given (the hub), and a computer's own
+        // Tailscale address (*.ts.net) that the hub's Fast button opens. Other links are not opened in the app.
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard let host = action.request.url?.host?.lowercased() else { return .allow }
+            return host == homeHost || host.hasSuffix(".ts.net") ? .allow : .cancel
+        }
+    }
+}

@@ -1,0 +1,854 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Remote Desk">
+<meta name="theme-color" content="#1b1e21">
+<title>Remote Desk</title>
+<style>
+  :root { --bg: #111315; --panel: #1b1e21; --line: #2c3035; --text: #e8eaed; --dim: #9aa0a6; --accent: #4c8dff; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overscroll-behavior: none; }
+  button, input, select { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
+
+  #login { height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; }
+  #login form { width: 100%; max-width: 320px; display: flex; flex-direction: column; gap: 12px; }
+  #login h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+  #login input { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 11px 12px; outline: none; }
+  #login input:focus { border-color: var(--accent); }
+  #login button { background: var(--accent); border: 0; border-radius: 8px; padding: 11px; font-weight: 600; color: #fff; cursor: pointer; }
+  #loginError { color: #ff7b72; min-height: 20px; font-size: 13px; }
+
+  #viewer { height: 100%; display: flex; flex-direction: column; }
+  #bar { display: flex; align-items: center; gap: 8px; background: var(--panel);
+    padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
+    border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  #bar .name { font-weight: 600; margin-right: 4px; }
+  #bar button, #bar select { background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+  #bar button:hover { border-color: var(--dim); }
+  #bar button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #bar label { display: flex; align-items: center; gap: 5px; color: var(--dim); font-size: 13px; }
+  #bar .spacer { flex: 1; }
+  #state { color: var(--dim); font-size: 13px; }
+  #qual { color: var(--dim); font-size: 12px; flex: none; white-space: nowrap; }
+  #dot { width: 8px; height: 8px; border-radius: 50%; background: #d9534f; flex: none; }
+  #dot.ok { background: #3fb950; }
+  #keys { display: flex; gap: 6px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto;
+    padding: 6px max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left)); }
+  #bar, #keys { scrollbar-width: none; }
+  #bar::-webkit-scrollbar, #keys::-webkit-scrollbar { display: none; }
+  #keys button { flex: none; min-width: 42px; padding: 7px 10px; background: transparent; border: 1px solid var(--line);
+    border-radius: 6px; touch-action: manipulation; }
+  #keys button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  /* Wide screens: the More items are part of the toolbar, with Full screen and Log out at the far right. */
+  #moreBtn { display: none; }
+  #moreBox { display: contents; }
+  #bar .spacer, #zoomBtn, #qual, #dot, #state { order: 1; }
+  #fsBtn, #outBtn { order: 2; }
+  /* Phones: one short row, and the rest opens as a menu under the toolbar. */
+  @media (max-width: 640px) {
+    #bar { flex-wrap: nowrap; overflow-x: auto; gap: 6px; }
+    #bar .name, #state, #bar .wide { display: none; }
+    #bar button, #bar select, #bar label { flex: none; white-space: nowrap; }
+    #bar > button { padding: 5px 9px; }
+    #moreBtn { display: inline-block; }
+    #moreBox { display: none; }
+    #moreBox.open { display: flex; flex-wrap: wrap; gap: 8px; position: fixed; left: 8px; right: 8px; z-index: 6; padding: 12px;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5); }
+    #moreBox.open button, #moreBox.open select { padding: 9px 14px; }
+    #moreBox.open label { padding: 9px 4px; }
+  }
+  #stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; position: relative; overflow: hidden; touch-action: none; }
+  #cursor { position: absolute; display: none; pointer-events: none; z-index: 2; }
+  .pulse { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; pointer-events: none; z-index: 2;
+    border: 2px solid var(--accent); animation: pulse 0.35s ease-out forwards; }
+  .pulse.right { border-color: #ffb454; }
+  @keyframes pulse { from { transform: scale(0.3); opacity: 1; } to { transform: scale(1.4); opacity: 0; } }
+  #screen { max-width: 100%; max-height: 100%; touch-action: none; cursor: default; display: block; outline: none; transform-origin: 0 0; }
+  #notice { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); max-width: 90%;
+    background: #3a2a12; border: 1px solid #6b4d1c; color: #ffd08a; padding: 8px 12px; border-radius: 8px; font-size: 13px; }
+  .panel { position: fixed; left: 50%; top: max(70px, env(safe-area-inset-top)); transform: translateX(-50%); z-index: 5;
+    width: min(92vw, 440px); max-height: 72vh; display: flex; flex-direction: column; gap: 10px; padding: 12px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5); }
+  .panel .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .panel .head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .panel button, .panel .pick { background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 7px 12px; cursor: pointer; }
+  .panel button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .panel .note { color: var(--dim); font-size: 13px; min-height: 18px; }
+  #clipText { width: 100%; height: 140px; resize: none; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px; font: 13px/1.4 ui-monospace, Menlo, monospace; }
+  #filesList { overflow-y: auto; min-height: 60px; border: 1px solid var(--line); border-radius: 8px; }
+  #filesList button { display: flex; width: 100%; justify-content: space-between; gap: 12px; border: 0; border-bottom: 1px solid var(--line);
+    border-radius: 0; padding: 10px 12px; text-align: left; }
+  #filesList button span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #filesList button span:last-child { color: var(--dim); flex: none; }
+  .panel .foot { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  #kb { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; }
+</style>
+</head>
+<body>
+
+<div id="login" hidden>
+  <form id="loginForm">
+    <h1>Remote Desk</h1>
+    <input id="password" type="password" placeholder="Password" autocomplete="current-password" required>
+    <button type="submit">Connect</button>
+    <div id="loginError"></div>
+  </form>
+</div>
+
+<div id="viewer" hidden>
+  <div id="bar">
+    <button id="backBtn" type="button" title="Back to your computers" hidden>&larr;<span class="wide"> Devices</span></button>
+    <span class="name">Remote Desk</span>
+    <button id="kbBtn" type="button">Keyboard</button>
+    <button id="modeBtn" type="button" title="Mouse: the screen works like a trackpad. Touch: tap directly on the picture.">Mouse</button>
+    <button id="moreBtn" type="button" title="More actions">More</button>
+    <!-- On a wide screen these sit in the toolbar. On a phone they are the More menu. -->
+    <div id="moreBox">
+      <select id="screenPick" title="Screen"></select>
+      <button id="rcBtn" type="button" title="Next tap is a right click">Right click</button>
+      <button id="pasteBtn" type="button" title="Paste this device's clipboard text on the computer">Paste</button>
+      <button id="copyBtn" type="button" title="Copy what is selected on the computer and bring the text here">Copy</button>
+      <button id="filesBtn" type="button" title="Get files from the computer or send files to it">Files</button>
+      <label title="Use Ctrl as the Mac Command key"><input id="swap" type="checkbox"> Ctrl = Cmd</label>
+      <button id="fsBtn" type="button">Full screen</button>
+      <button id="outBtn" type="button">Log out</button>
+    </div>
+    <span class="spacer"></span>
+    <button id="zoomBtn" type="button" title="Back to full view" hidden>1x</button>
+    <span id="qual" title="Picture level, and the network round trip to the computer in milliseconds. Lower is quicker."></span>
+    <span id="dot" title="Connecting..."></span>
+    <span id="state">Connecting...</span>
+  </div>
+  <div id="keys" hidden>
+    <button type="button" data-k="53">Esc</button>
+    <button type="button" data-k="48">Tab</button>
+    <button type="button" data-m="8">Cmd</button>
+    <button type="button" data-m="2">Ctrl</button>
+    <button type="button" data-m="4">Opt</button>
+    <button type="button" data-m="1">Shift</button>
+    <button type="button" data-k="123">&larr;</button>
+    <button type="button" data-k="125">&darr;</button>
+    <button type="button" data-k="126">&uarr;</button>
+    <button type="button" data-k="124">&rarr;</button>
+    <button type="button" data-k="117">Del</button>
+  </div>
+  <div id="stage">
+    <canvas id="screen" tabindex="0"></canvas>
+    <svg id="cursor" width="16" height="22" viewBox="0 0 16 22" aria-hidden="true"><path d="M1 1v17l4.5-4 3 7 2.6-1.1-3-6.9H14z" fill="#4c8dff" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg>
+    <div id="notice" hidden></div>
+    <textarea id="kb" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+  </div>
+  <div id="clipPanel" class="panel" hidden>
+    <div class="head"><b>Copied from the computer</b><button id="clipClose" type="button">Close</button></div>
+    <textarea id="clipText" readonly></textarea>
+    <button id="clipCopy" class="primary" type="button">Copy to this device</button>
+    <div id="clipNote" class="note"></div>
+  </div>
+  <div id="filesPanel" class="panel" hidden>
+    <div class="head"><b id="filesPath">Home</b><span><button id="filesUp" type="button">Up</button> <button id="filesClose" type="button">Close</button></span></div>
+    <div id="filesList"></div>
+    <div id="filesNote" class="note"></div>
+    <div class="foot">
+      <label class="pick">Send a file here<input id="filesInput" type="file" multiple hidden></label>
+      <button id="filesSave" class="primary" type="button" hidden>Save / Share</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+// On the hub the page is opened as /view/<device id> and talks to that computer through the hub.
+const HUB_DEVICE = (/^\/view\/([a-f0-9]{12})$/.exec(location.pathname) || [])[1] || null;
+const SCREEN_KEY = 'rd.screen' + (HUB_DEVICE ? '.' + HUB_DEVICE : '');
+const canvas = $('screen');
+const ctx = canvas.getContext('2d');
+let ws = null;
+
+// Browser key code -> macOS virtual key code.
+const KEYS = { KeyA:0, KeyS:1, KeyD:2, KeyF:3, KeyH:4, KeyG:5, KeyZ:6, KeyX:7, KeyC:8, KeyV:9, KeyB:11, KeyQ:12,
+  KeyW:13, KeyE:14, KeyR:15, KeyY:16, KeyT:17, Digit1:18, Digit2:19, Digit3:20, Digit4:21, Digit6:22, Digit5:23,
+  Equal:24, Digit9:25, Digit7:26, Minus:27, Digit8:28, Digit0:29, BracketRight:30, KeyO:31, KeyU:32,
+  BracketLeft:33, KeyI:34, KeyP:35, Enter:36, KeyL:37, KeyJ:38, Quote:39, KeyK:40, Semicolon:41, Backslash:42,
+  Comma:43, Slash:44, KeyN:45, KeyM:46, Period:47, Tab:48, Space:49, Backquote:50, Backspace:51, Escape:53,
+  MetaRight:54, MetaLeft:55, ShiftLeft:56, CapsLock:57, AltLeft:58, ControlLeft:59, ShiftRight:60, AltRight:61,
+  ControlRight:62, NumpadEnter:76, F5:96, F6:97, F7:98, F3:99, F8:100, F9:101, F11:103, F10:109, F12:111,
+  Home:115, PageUp:116, Delete:117, F4:118, End:119, F2:120, PageDown:121, F1:122,
+  ArrowLeft:123, ArrowRight:124, ArrowDown:125, ArrowUp:126 };
+
+function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+// ---------- login ----------
+async function boot() {
+  const r = await fetch('/session');
+  if (r.ok) showViewer(); else showLogin();
+}
+function showLogin() {
+  if (HUB_DEVICE) { location.href = '/'; return; } // the hub has its own login page
+  $('viewer').hidden = true; $('login').hidden = false; $('password').focus();
+}
+function showViewer() { $('login').hidden = true; $('viewer').hidden = false; connect(); canvas.focus(); }
+
+$('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('loginError').textContent = '';
+  try {
+    const r = await fetch('/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: $('password').value }) });
+    if (r.ok) { $('password').value = ''; showViewer(); return; }
+    $('loginError').textContent = (await r.json()).error || 'Login failed';
+  } catch { $('loginError').textContent = 'Cannot reach the computer'; }
+});
+// Back to the device list: on the hub that is "/", on a computer's own address it is the hub it reports.
+let backUrl = HUB_DEVICE ? '/' : null;
+$('backBtn').hidden = !backUrl;
+$('backBtn').addEventListener('click', () => { if (backUrl) location.href = backUrl; });
+$('outBtn').addEventListener('click', async () => {
+  await fetch('/logout', { method: 'POST' });
+  if (ws) { ws.onclose = null; ws.close(); }
+  showLogin();
+});
+
+// ---------- connection ----------
+let decoding = false;
+let wantScreen = null; // the screen picked last time on this device
+function setState(text, ok) {
+  $('state').textContent = text;
+  $('dot').title = text;
+  $('dot').classList.toggle('ok', !!ok);
+}
+function fitCanvas(w, h) {
+  if (canvas.width === w && canvas.height === h) return;
+  canvas.width = w; canvas.height = h;
+  placeCursor();
+}
+async function drawJpeg(data) {
+  if (decoding) return; // drop pictures while one is being drawn
+  decoding = true;
+  try {
+    const bmp = await createImageBitmap(new Blob([data], { type: 'image/jpeg' }));
+    fitCanvas(bmp.width, bmp.height);
+    ctx.drawImage(bmp, 0, 0);
+    if (zoom !== 1) applyView();
+    bmp.close();
+  } catch { /* bad picture */ }
+  decoding = false;
+}
+
+// ---------- video (H.264) ----------
+// Used when the browser has a video decoder and the page is on HTTPS (or localhost). Otherwise, and if the
+// decoder ever fails, the computer is told to send JPEG pictures instead.
+const CAN_VIDEO = 'VideoDecoder' in window && window.isSecureContext;
+let videoOff = false;   // set after a decoder error: stay on JPEG
+// Why this page cannot do video, sent to the computer so its log can say.
+let videoWhy = !('VideoDecoder' in window) ? 'this browser has no VideoDecoder' : !window.isSecureContext ? 'the page is not on HTTPS' : '';
+let vdec = null, vConfig = '', vWaitKey = true, vTime = 0;
+function resetVideo() {
+  try { if (vdec && vdec.state !== 'closed') vdec.close(); } catch { /* already closed */ }
+  vdec = null; vConfig = ''; vWaitKey = true;
+}
+let videoErrors = [];    // times of recent decoder errors
+function videoFailed(e) {
+  resetVideo();           // start again cleanly on the next keyframe
+  const now = Date.now();
+  videoErrors = videoErrors.filter((t) => now - t < 15000);
+  videoErrors.push(now);
+  if (videoErrors.length < 3) return; // a rare bad frame: carry on with video
+  videoOff = true;        // it keeps failing: ask for JPEG pictures instead
+  videoWhy = 'decoder error: ' + String((e && e.message) || e || 'unknown');
+  send({ t: 'caps', h264: false, why: videoWhy });
+}
+/** Finds the SPS unit (type 7) in a keyframe. It holds the profile and level the decoder needs. */
+function findSps(d) {
+  const n = Math.min(d.length - 4, 600);
+  for (let i = 0; i < n; i++) {
+    if (d[i] === 0 && d[i + 1] === 0 && d[i + 2] === 1 && (d[i + 3] & 31) === 7) {
+      let end = i + 4;
+      while (end < d.length - 3 && !(d[end] === 0 && d[end + 1] === 0 && (d[end + 2] === 1 || (d[end + 2] === 0 && d[end + 3] === 1)))) end++;
+      return d.subarray(i + 3, end);
+    }
+  }
+  return null;
+}
+function feedVideo(data, key) {
+  if (videoOff || !CAN_VIDEO) return;
+  if (key) {
+    const sps = findSps(data);
+    if (!sps || sps.length < 4) return;
+    const sig = Array.from(sps).join(',');
+    if (!vdec || vdec.state === 'closed' || sig !== vConfig) { // first keyframe, or the picture size changed
+      resetVideo();
+      const hex = (v) => v.toString(16).padStart(2, '0');
+      try {
+        vdec = new VideoDecoder({ output: drawVideo, error: videoFailed });
+        vdec.configure({ codec: 'avc1.' + hex(sps[1]) + hex(sps[2]) + hex(sps[3]), optimizeForLatency: true });
+      } catch (e) { return videoFailed(e); }
+      vConfig = sig;
+    }
+    vWaitKey = false;
+  }
+  if (!vdec || vWaitKey) return;
+  if (vdec.decodeQueueSize > 8) { vWaitKey = true; return; } // the decoder is behind: skip to the next keyframe
+  try {
+    vdec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: (vTime += 33333), data }));
+  } catch (e) { videoFailed(e); }
+}
+function drawVideo(frame) {
+  fitCanvas(frame.displayWidth, frame.displayHeight);
+  ctx.drawImage(frame, 0, 0);
+  frame.close();
+  if (zoom !== 1) applyView();
+}
+
+function connect() {
+  setState('Connecting...');
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + (HUB_DEVICE ? '/ws/' + HUB_DEVICE : '/ws'));
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => {
+    setState('Connected', true);
+    resetVideo();
+    send({ t: 'caps', h264: CAN_VIDEO && !videoOff, why: videoWhy }); // can this page decode video?
+    send({ t: 'cursor', on: !mouseMode }); // in Mouse mode this page draws the pointer itself
+    const saved = localStorage.getItem(SCREEN_KEY);
+    wantScreen = saved === null ? null : Number(saved);
+  };
+  ws.onmessage = (e) => {
+    if (typeof e.data === 'string') {
+      const m = JSON.parse(e.data);
+      if (m.t === 'ping') send({ t: 'pong', id: m.id }); // lets the computer measure the connection
+      else if (m.t === 'echo') { if (m.n === echoId) { netDelay = Math.round(performance.now() - echoSent); echoId = ''; showQuality(); } }
+      else if (m.t === 'status') onStatus(m);
+      else onExtra(m);
+      return;
+    }
+    // The first byte says what the rest is: 1 = a JPEG picture, 2 = video keyframe, 3 = video frame.
+    const bytes = new Uint8Array(e.data);
+    if (bytes[0] === 1) drawJpeg(bytes.subarray(1));
+    else if (bytes[0] === 2 || bytes[0] === 3) feedVideo(bytes.subarray(1), bytes[0] === 2);
+  };
+  ws.onclose = async () => {
+    setState('Disconnected. Retrying...');
+    const r = await fetch('/session').catch(() => null);
+    if (r && r.status === 401) { showLogin(); return; }
+    setTimeout(() => { if (!$('viewer').hidden) connect(); }, 2000);
+  };
+}
+function onExtra(m) { if (window.onHostExtra) window.onHostExtra(m); } // clipboard and file messages, handled further down
+// The toolbar shows the picture level and the network round trip to the computer, e.g. "HD video · 45 ms".
+let quality = '', netDelay = null, echoId = '', echoSent = 0;
+function showQuality() { $('qual').textContent = quality + (netDelay === null ? '' : ' · ' + netDelay + ' ms'); }
+setInterval(() => {
+  if (!ws || ws.readyState !== 1) { netDelay = null; return; }
+  echoId = Math.random().toString(36).slice(2, 10);
+  echoSent = performance.now();
+  send({ t: 'echo', n: echoId });
+}, 2000);
+function onStatus(m) {
+  if (m.t !== 'status') return;
+  const pick = $('screenPick');
+  if (pick.options.length !== m.screens) {
+    pick.innerHTML = '';
+    for (let i = 0; i < m.screens; i++) pick.add(new Option('Screen ' + (i + 1), i));
+  }
+  if (wantScreen !== null) {
+    if (wantScreen !== m.screen && wantScreen < m.screens) send({ t: 'screen', i: wantScreen });
+    wantScreen = null;
+  }
+  pick.value = m.screen;
+  pick.hidden = m.screens < 2;
+  quality = m.q || '';
+  showQuality();
+  if (!HUB_DEVICE && m.hub && /^[a-z0-9.-]+(:\d+)?$/i.test(m.hub)) { backUrl = 'https://' + m.hub; $('backBtn').hidden = false; }
+  const notes = [];
+  if (m.error) notes.push(m.error);
+  if (!m.control) notes.push('View only: mouse and keyboard control is off on the computer.');
+  $('notice').textContent = notes.join(' ');
+  $('notice').hidden = notes.length === 0;
+}
+$('screenPick').addEventListener('change', (e) => {
+  localStorage.setItem(SCREEN_KEY, e.target.value);
+  send({ t: 'screen', i: Number(e.target.value) });
+});
+
+// ---------- mouse ----------
+function pos(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+}
+let pendingMove = null;
+function queueMove(p) {
+  if (!pendingMove) requestAnimationFrame(flushMove);
+  pendingMove = p;
+}
+function flushMove() { // also called before a button goes up, so the last move is never sent after it
+  if (pendingMove) send({ t: 'move', ...pendingMove });
+  pendingMove = null;
+}
+let lastClick = { time: 0, x: 0, y: 0, count: 0 };
+function clickCount(e) {
+  const near = Math.abs(e.clientX - lastClick.x) < 6 && Math.abs(e.clientY - lastClick.y) < 6;
+  const count = (near && e.timeStamp - lastClick.time < 400) ? Math.min(lastClick.count + 1, 3) : 1;
+  lastClick = { time: e.timeStamp, x: e.clientX, y: e.clientY, count };
+  return count;
+}
+let rightNext = false;
+$('rcBtn').addEventListener('click', () => { rightNext = !rightNext; $('rcBtn').classList.toggle('on', rightNext); });
+
+// Touch: tap = click, drag = drag, two fingers = scroll, pinch = zoom the view.
+const touches = new Map();
+let touchDrag = false, touchMoved = false, touchScroll = false, mouseCount = 1;
+
+// Zoom only changes the view on this device. Nothing is sent to the Mac.
+let zoom = 1, panX = 0, panY = 0, gesture = null, gStart = null, gLast = null;
+function fit(pan, size, room, off) { // keep the picture inside the stage
+  return size <= room ? (room - size) / 2 - off : Math.min(-off, Math.max(room - size - off, pan));
+}
+function applyView() {
+  const st = $('stage');
+  panX = fit(panX, canvas.offsetWidth * zoom, st.clientWidth, canvas.offsetLeft);
+  panY = fit(panY, canvas.offsetHeight * zoom, st.clientHeight, canvas.offsetTop);
+  canvas.style.transform = zoom === 1 ? '' : `translate(${panX}px, ${panY}px) scale(${zoom})`;
+  $('zoomBtn').hidden = zoom === 1;
+  placeCursor();
+}
+function twoFingers() {
+  const [a, b] = [...touches.values()];
+  return { cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) || 1 };
+}
+function twoFingerMove() {
+  if (touches.size !== 2) return;
+  const g = twoFingers();
+  if (!gesture) {
+    if (Math.abs(g.d / gStart.d - 1) > 0.12) gesture = 'pinch';
+    else if (Math.hypot(g.cx - gStart.cx, g.cy - gStart.cy) > 10) gesture = 'scroll';
+    else return;
+    gLast = g;
+    return;
+  }
+  if (gesture === 'scroll') send({ t: 'scroll', dx: (g.cx - gLast.cx) * 3, dy: (g.cy - gLast.cy) * 3 });
+  else {
+    const r = $('stage').getBoundingClientRect();
+    const ox = r.left + canvas.offsetLeft, oy = r.top + canvas.offsetTop;
+    const nz = Math.min(6, Math.max(1, zoom * g.d / gLast.d));
+    panX = (g.cx - ox) - (gLast.cx - ox - panX) * (nz / zoom);
+    panY = (g.cy - oy) - (gLast.cy - oy - panY) * (nz / zoom);
+    zoom = nz;
+    applyView();
+  }
+  gLast = g;
+}
+window.addEventListener('resize', applyView);
+$('zoomBtn').addEventListener('click', () => { zoom = 1; applyView(); });
+
+// Mouse mode (default on phones): the screen works like a laptop trackpad.
+//   slide = move the pointer, tap = click, double tap = double click, two-finger tap = right click,
+//   double tap and hold, then slide = drag, two fingers = scroll, pinch = zoom.
+// Touch mode: tap and drag directly on the picture.
+const stage = $('stage');
+const COARSE = matchMedia('(pointer: coarse)').matches;
+let mouseMode = (localStorage.getItem('rd.mode') || (COARSE ? 'mouse' : 'touch')) === 'mouse';
+const ptr = { x: 0.5, y: 0.5 }; // pointer position in mouse mode, 0..1 of the remote screen
+let lastTap = 0, tapRun = 0, armed = false, touchStart = 0, twoTap = false;
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+
+function placeCursor() {
+  const c = $('cursor');
+  c.style.display = mouseMode ? 'block' : 'none';
+  if (!mouseMode) return;
+  const r = canvas.getBoundingClientRect(), st = stage.getBoundingClientRect();
+  c.style.left = (r.left - st.left + ptr.x * r.width) + 'px';
+  c.style.top = (r.top - st.top + ptr.y * r.height) + 'px';
+}
+function keepPointerInView() { // when zoomed in, the view follows the pointer
+  if (zoom === 1) return;
+  const r = canvas.getBoundingClientRect(), st = stage.getBoundingClientRect(), m = 40;
+  const px = r.left + ptr.x * r.width, py = r.top + ptr.y * r.height;
+  const dx = px < st.left + m ? st.left + m - px : px > st.right - m ? st.right - m - px : 0;
+  const dy = py < st.top + m ? st.top + m - py : py > st.bottom - m ? st.bottom - m - py : 0;
+  if (dx || dy) { panX += dx; panY += dy; applyView(); }
+}
+/** Shows a small ring at once where a click was made (x, y are 0..1 of the picture), before the computer answers. */
+function pulseAt(x, y, right) {
+  const r = canvas.getBoundingClientRect(), st = stage.getBoundingClientRect();
+  const ring = document.createElement('div');
+  ring.className = 'pulse' + (right ? ' right' : '');
+  ring.style.left = (r.left - st.left + x * r.width) + 'px';
+  ring.style.top = (r.top - st.top + y * r.height) + 'px';
+  stage.append(ring);
+  setTimeout(() => ring.remove(), 400);
+}
+function clickAtPointer(b, c) {
+  pulseAt(ptr.x, ptr.y, b === 2);
+  send({ t: 'move', x: ptr.x, y: ptr.y });
+  send({ t: 'down', b, c, x: ptr.x, y: ptr.y });
+  send({ t: 'up', b, c, x: ptr.x, y: ptr.y });
+}
+function setMode(on) {
+  mouseMode = on;
+  localStorage.setItem('rd.mode', on ? 'mouse' : 'touch');
+  $('modeBtn').textContent = on ? 'Mouse' : 'Touch';
+  send({ t: 'cursor', on: !on });
+  placeCursor();
+}
+$('modeBtn').addEventListener('click', () => setMode(!mouseMode));
+$('modeBtn').hidden = !COARSE;
+setMode(mouseMode);
+
+stage.addEventListener('pointerdown', (e) => {
+  if (e.pointerType !== 'touch') {
+    if (e.target !== canvas) return;
+    e.preventDefault();
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+    canvas.focus();
+    mouseCount = clickCount(e);
+    send({ t: 'down', b: e.button === 2 ? 2 : 0, c: mouseCount, ...pos(e) });
+    return;
+  }
+  e.preventDefault();
+  try { stage.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY });
+  if (touches.size === 1) {
+    touchDrag = false; touchMoved = false; touchScroll = false; twoTap = false;
+    touchStart = e.timeStamp;
+    armed = mouseMode && e.timeStamp - lastTap < 350; // a touch right after a tap can become a drag
+  } else {
+    touchScroll = true; gesture = null; twoTap = touches.size === 2;
+    if (touches.size === 2) gStart = gLast = twoFingers();
+  }
+});
+stage.addEventListener('pointermove', (e) => {
+  if (e.pointerType !== 'touch') {
+    if (e.target === canvas || canvas.hasPointerCapture(e.pointerId)) queueMove(pos(e));
+    return;
+  }
+  const t = touches.get(e.pointerId);
+  if (!t) return;
+  const dx = e.clientX - t.x, dy = e.clientY - t.y;
+  t.x = e.clientX; t.y = e.clientY;
+  if (touchScroll) { twoFingerMove(); return; }
+  if (!touchMoved && Math.hypot(e.clientX - t.sx, e.clientY - t.sy) < 8) return;
+  touchMoved = true;
+  if (mouseMode) {
+    if (armed && !touchDrag) { touchDrag = true; send({ t: 'down', b: 0, c: 1, x: ptr.x, y: ptr.y }); }
+    const r = canvas.getBoundingClientRect();
+    const k = 1 + Math.min(1, Math.hypot(dx, dy) / 20); // faster slides travel further
+    ptr.x = clamp01(ptr.x + dx * k / r.width);
+    ptr.y = clamp01(ptr.y + dy * k / r.height);
+    keepPointerInView();
+    placeCursor();
+    queueMove({ x: ptr.x, y: ptr.y });
+    return;
+  }
+  if (!touchDrag) {
+    touchDrag = true;
+    send({ t: 'down', b: 0, c: 1, ...pos({ clientX: t.sx, clientY: t.sy }) });
+  }
+  queueMove(pos(e));
+});
+function pointerEnd(e) {
+  flushMove();
+  if (e.pointerType !== 'touch') {
+    if (e.target !== canvas && !canvas.hasPointerCapture(e.pointerId)) return;
+    send({ t: 'up', b: e.button === 2 ? 2 : 0, c: mouseCount, ...pos(e) });
+    return;
+  }
+  if (!touches.delete(e.pointerId)) return;
+  if (touches.size > 0) return;
+  const lifted = e.type === 'pointerup';
+  if (mouseMode) {
+    if (touchDrag) send({ t: 'up', b: 0, c: 1, x: ptr.x, y: ptr.y });
+    else if (touchScroll) {
+      if (twoTap && !gesture && lifted && e.timeStamp - touchStart < 400) clickAtPointer(2, 1); // two-finger tap
+    } else if (!touchMoved && lifted) {
+      const b = rightNext ? 2 : 0;
+      tapRun = (b === 0 && e.timeStamp - lastTap < 400) ? Math.min(tapRun + 1, 3) : 1;
+      clickAtPointer(b, b === 0 ? tapRun : 1);
+      lastTap = e.timeStamp;
+      if (rightNext) { rightNext = false; $('rcBtn').classList.remove('on'); }
+    }
+    return;
+  }
+  const p = pos(e);
+  if (touchDrag) send({ t: 'up', b: 0, c: 1, ...p });
+  else if (!touchScroll && lifted) {
+    const b = rightNext ? 2 : 0;
+    const c = b === 0 ? clickCount(e) : 1;
+    pulseAt(p.x, p.y, b === 2);
+    send({ t: 'move', ...p });
+    send({ t: 'down', b, c, ...p });
+    send({ t: 'up', b, c, ...p });
+    if (rightNext) { rightNext = false; $('rcBtn').classList.remove('on'); }
+  }
+}
+stage.addEventListener('pointerup', pointerEnd);
+stage.addEventListener('pointercancel', pointerEnd);
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const k = e.deltaMode === 1 ? 20 : 1;
+  send({ t: 'scroll', dx: -e.deltaX * k, dy: -e.deltaY * k });
+}, { passive: false });
+
+// ---------- keyboard ----------
+const swap = $('swap');
+swap.checked = !/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+swap.parentElement.hidden = matchMedia('(pointer: coarse)').matches; // phones have no Ctrl key
+
+function onKey(e, down) {
+  if ($('viewer').hidden) return;
+  if (e.target instanceof HTMLSelectElement || e.target === swap) return;
+  let code = KEYS[e.code];
+  if (code === undefined) return; // phone keyboards: handled by the text box below
+  e.preventDefault();
+  let ctrl = e.ctrlKey, cmd = e.metaKey;
+  if (swap.checked) {
+    if (code === 59 || code === 62) code = 55;
+    cmd = cmd || ctrl; ctrl = false;
+  }
+  const f = (e.shiftKey ? 1 : 0) | (ctrl ? 2 : 0) | (e.altKey ? 4 : 0) | (cmd ? 8 : 0);
+  send({ t: 'key', k: code, d: down, f });
+}
+window.addEventListener('keydown', (e) => onKey(e, true));
+window.addEventListener('keyup', (e) => onKey(e, false));
+// Leaving the page (for example Cmd+Tab) must not leave a key held down on the Mac.
+window.addEventListener('blur', () => send({ t: 'release' }));
+
+// Phone keyboard: a hidden text box. One space stays inside so Backspace can be seen.
+const kb = $('kb');
+// Key row for phones. Cmd/Ctrl/Opt/Shift stay on for the next key only.
+const keysRow = $('keys');
+let mods = 0;
+function clearMods() { mods = 0; for (const b of keysRow.querySelectorAll('.on')) b.classList.remove('on'); }
+function tapKey(k) {
+  send({ t: 'key', k, d: true, f: mods }); send({ t: 'key', k, d: false, f: mods });
+  if (mods) clearMods();
+}
+const SYMBOL_KEYS = { ' ': 49, ',': 43, '.': 47, '/': 44, '-': 27, '=': 24, '[': 33, ']': 30, ';': 41, "'": 39, '\\': 42, '`': 50 };
+function charKey(c) {
+  if (/^[a-z]$/i.test(c)) return KEYS['Key' + c.toUpperCase()];
+  if (/^[0-9]$/.test(c)) return KEYS['Digit' + c];
+  return SYMBOL_KEYS[c];
+}
+keysRow.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.m) { mods ^= Number(b.dataset.m); b.classList.toggle('on'); }
+  else tapKey(Number(b.dataset.k));
+});
+// Do not take focus away from the text box, or the phone keyboard closes.
+keysRow.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+keysRow.addEventListener('mousedown', (e) => e.preventDefault());
+const touchDevice = matchMedia('(pointer: coarse)').matches;
+keysRow.hidden = !touchDevice;
+kb.value = ' ';
+kb.addEventListener('input', () => {
+  const v = kb.value;
+  if (v.length === 0) tapKey(51);
+  else for (const part of v.slice(1).split(/(\n)/)) {
+    if (part === '\n') tapKey(36);
+    else if (mods && part.length === 1 && charKey(part) !== undefined) tapKey(charKey(part)); // e.g. Cmd + C
+    else if (part) send({ t: 'text', s: part });
+  }
+  kb.value = ' ';
+});
+$('kbBtn').addEventListener('click', () => kb.focus());
+
+$('fsBtn').addEventListener('click', () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if ($('viewer').requestFullscreen) {
+    // In full screen, also catch keys the browser normally keeps (Esc, some shortcuts) where supported.
+    $('viewer').requestFullscreen().then(() => { if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {}); }).catch(() => {});
+  }
+});
+$('fsBtn').hidden = !document.fullscreenEnabled; // iPhone has no full screen for pages: use Add to Home Screen
+
+// ---------- More menu (phones) ----------
+const moreBox = $('moreBox');
+function closeMore() { moreBox.classList.remove('open'); $('moreBtn').classList.remove('on'); }
+$('moreBtn').addEventListener('click', () => {
+  if (moreBox.classList.contains('open')) return closeMore();
+  moreBox.style.top = Math.round($('bar').getBoundingClientRect().bottom + 6) + 'px';
+  moreBox.classList.add('open');
+  $('moreBtn').classList.add('on');
+});
+moreBox.addEventListener('click', (e) => { if (e.target.closest('button')) closeMore(); }); // an action was picked
+document.addEventListener('pointerdown', (e) => {                                            // a tap anywhere else closes it
+  if (!moreBox.contains(e.target) && e.target !== $('moreBtn')) closeMore();
+}, true);
+
+// ---------- clipboard ----------
+// Inside the iPhone app, the app itself reads and sets the clipboard and opens the share sheet.
+const NATIVE = (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.rd) || null;
+window.onNativePaste = (text) => { if (text) send({ t: 'paste', s: text }); };
+$('pasteBtn').addEventListener('click', async () => {
+  if (NATIVE) return NATIVE.postMessage({ action: 'paste' });
+  let text = null;
+  try { if (navigator.clipboard && navigator.clipboard.readText) text = await navigator.clipboard.readText(); } catch { /* not allowed */ }
+  if (text === null) text = prompt('Text to paste on the computer:'); // browsers without clipboard access
+  if (text) send({ t: 'paste', s: text });
+});
+$('copyBtn').addEventListener('click', () => send({ t: 'copy' })); // the text comes back as a "clip" message
+$('clipClose').addEventListener('click', () => { $('clipPanel').hidden = true; });
+$('clipCopy').addEventListener('click', async () => {
+  if (NATIVE) NATIVE.postMessage({ action: 'copy', text: $('clipText').value });
+  else {
+    try { await navigator.clipboard.writeText($('clipText').value); }
+    catch { $('clipText').select(); document.execCommand('copy'); }
+  }
+  $('clipNote').textContent = 'Copied to this device.';
+});
+function showClip(text) {
+  $('clipText').value = text;
+  $('clipNote').textContent = text ? '' : 'Nothing came back. Select some text on the computer first.';
+  $('filesPanel').hidden = true;
+  $('clipPanel').hidden = false;
+}
+
+// ---------- files ----------
+const PIECE = 48 * 1024;
+let filesDir = '';      // folder being shown, relative to the home folder
+let download = null;    // { id, name, size, got, parts }
+let readyFile = null;   // the last downloaded file, waiting for Save / Share
+let ackWaiter = null;   // the upload waits here for the computer to confirm each piece
+const newId = () => Math.random().toString(36).slice(2, 12);
+const fileNote = (text) => { $('filesNote').textContent = text; };
+function sizeText(n) {
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(0) + ' KB';
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+function toBase64(bytes) {
+  let str = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) str += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(str);
+}
+function fromBase64(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+$('filesBtn').addEventListener('click', () => { $('clipPanel').hidden = true; $('filesPanel').hidden = false; fileNote(''); send({ t: 'ls', path: filesDir }); });
+$('filesClose').addEventListener('click', () => { $('filesPanel').hidden = true; });
+$('filesUp').addEventListener('click', () => send({ t: 'ls', path: filesDir.split('/').slice(0, -1).join('/') }));
+function showFolder(m) {
+  filesDir = m.path || '';
+  $('filesPath').textContent = filesDir ? 'Home / ' + filesDir.split('/').join(' / ') : 'Home';
+  $('filesUp').disabled = !filesDir;
+  if (m.error) fileNote(m.error);
+  const list = $('filesList');
+  list.textContent = '';
+  for (const e of m.entries || []) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    const name = document.createElement('span'); name.textContent = (e.d ? '📁 ' : '') + e.n;
+    const info = document.createElement('span'); info.textContent = e.d ? '›' : sizeText(e.s);
+    row.append(name, info);
+    const full = (filesDir ? filesDir + '/' : '') + e.n;
+    row.addEventListener('click', () => {
+      if (e.d) return send({ t: 'ls', path: full });
+      if (download) return fileNote('Wait for the current file to finish.');
+      download = { id: newId(), name: e.n, size: e.s, got: 0, parts: [] };
+      $('filesSave').hidden = true;
+      fileNote('Getting ' + e.n + '...');
+      send({ t: 'get', id: download.id, path: full });
+    });
+    list.append(row);
+  }
+  if (!m.error && !(m.entries || []).length) fileNote('This folder is empty.');
+}
+$('filesSave').addEventListener('click', async () => {
+  if (!readyFile) return;
+  if (NATIVE) return NATIVE.postMessage({ action: 'save', name: readyFile.name, data: toBase64(new Uint8Array(await readyFile.arrayBuffer())) });
+  // Phones: the share sheet (Save to Files, Mail, WhatsApp...). Computers: a normal download.
+  if (navigator.canShare && navigator.canShare({ files: [readyFile] })) {
+    try { await navigator.share({ files: [readyFile] }); } catch { /* closed without sharing */ }
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(readyFile);
+  a.download = readyFile.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+});
+function waitForAck(id) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { ackWaiter = null; reject(new Error('The computer did not answer.')); }, 30000);
+    ackWaiter = { id, resolve: () => { clearTimeout(timer); resolve(); }, reject: (e) => { clearTimeout(timer); reject(e); } };
+  });
+}
+async function sendFile(file) {
+  const id = newId();
+  fileNote('Sending ' + file.name + '...');
+  send({ t: 'put', id, name: file.name, dir: filesDir, size: file.size });
+  await waitForAck(id);
+  let q = 0;
+  for (let pos = 0; pos < file.size; pos += PIECE, q++) {
+    const bytes = new Uint8Array(await file.slice(pos, pos + PIECE).arrayBuffer());
+    send({ t: 'put-data', id, q, d: toBase64(bytes) });
+    await waitForAck(id);
+    fileNote('Sending ' + file.name + ': ' + Math.round(Math.min(file.size, pos + PIECE) / Math.max(1, file.size) * 100) + '%');
+  }
+  send({ t: 'put-end', id });
+}
+$('filesInput').addEventListener('change', async (e) => {
+  const picked = [...e.target.files];
+  e.target.value = '';
+  for (const file of picked) {
+    if (file.size > 200 * 1024 * 1024) { fileNote(file.name + ' is larger than 200 MB.'); continue; }
+    try { await sendFile(file); } catch (err) { fileNote('Could not send ' + file.name + '. ' + err.message); }
+  }
+});
+// Messages from the computer that are not the picture or its status.
+window.onHostExtra = (m) => {
+  if (m.t === 'clip') return showClip(m.s || '');
+  if (m.t === 'ls') return showFolder(m);
+  if (m.t === 'put-ack') { if (ackWaiter && ackWaiter.id === m.id) { const w = ackWaiter; ackWaiter = null; w.resolve(); } return; }
+  if (m.t === 'put-done') { fileNote('Saved on the computer: ' + m.path); return send({ t: 'ls', path: filesDir }); }
+  if (m.t === 'fail') {
+    if (ackWaiter && ackWaiter.id === m.id) { const w = ackWaiter; ackWaiter = null; return w.reject(new Error(m.error || '')); }
+    if (download && download.id === m.id) { download = null; fileNote(m.error || 'That did not work.'); }
+    return;
+  }
+  if (!download || download.id !== m.id) return;
+  if (m.t === 'file') { download.size = m.size; download.name = m.name; }
+  if (m.t === 'chunk') {
+    const bytes = fromBase64(m.d);
+    download.parts.push(bytes);
+    download.got += bytes.length;
+    send({ t: 'ack', id: m.id, q: m.q });
+    fileNote('Getting ' + download.name + ': ' + Math.round(download.got / Math.max(1, download.size) * 100) + '%');
+  }
+  if (m.t === 'done') {
+    readyFile = new File(download.parts, download.name);
+    fileNote(download.name + ' is ready (' + sizeText(readyFile.size) + '). Tap Save / Share.');
+    $('filesSave').hidden = false;
+    download = null;
+  }
+};
+
+// ---------- phone keyboard ----------
+// When the on-screen keyboard opens, shrink the page to the part that is still visible,
+// so the toolbar and the picture sit above the keyboard instead of under it.
+if (window.visualViewport) {
+  const fitToVisible = () => {
+    const vv = window.visualViewport, v = $('viewer');
+    v.style.height = Math.round(vv.height) + 'px';
+    v.style.transform = vv.offsetTop ? `translateY(${Math.round(vv.offsetTop)}px)` : '';
+    applyView();
+  };
+  window.visualViewport.addEventListener('resize', fitToVisible);
+  window.visualViewport.addEventListener('scroll', fitToVisible);
+}
+
+boot();
+</script>
+</body>
+</html>

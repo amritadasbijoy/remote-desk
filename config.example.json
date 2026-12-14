@@ -1,0 +1,10 @@
+{
+  "port": 8790,
+  "password": "CHANGE-ME-or-delete-this-line-and-one-is-made-for-you",
+  "maxWidth": 1920,
+  "hub": {
+    "url": "wss://your-hub.example.com/host",
+    "key": "DEVICE-KEY-FROM-add-device"
+  },
+  "direct": "https://your-computer.your-tailnet.ts.net"
+}

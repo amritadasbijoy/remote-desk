@@ -1,0 +1,26 @@
+# Secrets and local settings: never commit
+config.json
+hub-config.json
+hub-sessions.json
+first-login.txt
+host.log
+ios/team.local
+android/local.properties
+*.keystore
+*.jks
+.env
+
+# Dependencies and build output
+node_modules/
+helper/input
+mac/build/
+android/build/
+android/app/build/
+android/.gradle/
+ios/build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.apk
+*.zip
+.DS_Store

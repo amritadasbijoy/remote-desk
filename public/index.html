@@ -49,7 +49,9 @@
   /* The key row sits at the bottom, right on top of the on-screen keyboard, and goes away with it. */
   #keys { display: flex; gap: 6px; background: var(--panel); border-top: 1px solid var(--line); overflow-x: auto; order: 1;
     padding: 6px max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left)); }
-  #keys #kbDone { margin-left: auto; }
+  /* Done stays in view at the right end while the other keys slide under it, so the keyboard can always be closed. */
+  #keys #kbDone { margin-left: auto; position: sticky; right: 0; background: var(--accent); border-color: var(--accent); color: #fff;
+    font-weight: 600; box-shadow: -8px 0 8px var(--panel); }
   #bar, #keys { scrollbar-width: none; }
   #bar::-webkit-scrollbar, #keys::-webkit-scrollbar { display: none; }
   #keys button { flex: none; min-width: 42px; padding: 7px 10px; background: transparent; border: 1px solid var(--line);
@@ -898,16 +900,27 @@ kb.addEventListener('input', () => {
   }
   kb.value = ' ';
 });
-$('kbBtn').addEventListener('click', () => kb.focus());
-kb.addEventListener('focus', () => { $('viewer').classList.add('typing'); applyView(); });
-kb.addEventListener('blur', () => { $('viewer').classList.remove('typing'); applyView(); });
+// The Keyboard buttons open the keyboard, and close it when it is already open.
+let kbWasOpen = false;
+function kbToggle(b) {
+  b.addEventListener('pointerdown', () => { kbWasOpen = document.activeElement === kb; });
+  b.addEventListener('click', () => { if (kbWasOpen) { clearMods(); kb.blur(); } else kb.focus(); });
+}
+kbToggle($('kbBtn'));
+function kbShown(on) {
+  $('viewer').classList.toggle('typing', on);
+  $('kbBtn').textContent = $('bareKb').textContent = on ? 'Hide keyboard' : 'Keyboard';
+  applyView();
+}
+kb.addEventListener('focus', () => kbShown(true));
+kb.addEventListener('blur', () => kbShown(false));
 
 function setBare(on) { // hides the bars so the picture gets the whole screen
   $('viewer').classList.toggle('bare', on);
   applyView();
 }
 $('bareBtn').addEventListener('click', () => setBare(false));
-$('bareKb').addEventListener('click', () => kb.focus());
+kbToggle($('bareKb'));
 $('fsBtn').addEventListener('click', () => {
   if (COARSE || !document.fullscreenEnabled) return setBare(true); // phones, tablets and the apps
   if (document.fullscreenElement) document.exitFullscreen();

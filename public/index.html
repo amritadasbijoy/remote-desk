@@ -25,6 +25,11 @@
   #loginError { color: #ff7b72; min-height: 20px; font-size: 13px; }
 
   #viewer { height: 100%; display: flex; flex-direction: column; }
+  /* Full screen on phones and tablets: the bars go away and a small handle brings them back. */
+  #viewer.bare #bar, #viewer.bare #keys { display: none !important; }
+  #bareBtn { display: none; position: absolute; top: max(4px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 4;
+    padding: 2px 18px; border-radius: 0 0 10px 10px; opacity: 0.6; font-size: 12px; }
+  #viewer.bare #bareBtn { display: block; }
   #bar { display: flex; align-items: center; gap: 8px; background: var(--panel);
     padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
     border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -147,6 +152,7 @@
     <canvas id="screen" tabindex="0"></canvas>
     <svg id="cursor" width="16" height="22" viewBox="0 0 16 22" aria-hidden="true"><path d="M1 1v17l4.5-4 3 7 2.6-1.1-3-6.9H14z" fill="#4c8dff" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg>
     <canvas id="loupe" aria-hidden="true"></canvas>
+    <button id="bareBtn" type="button" title="Show the toolbar again">Menu</button>
     <div id="notice" hidden></div>
     <textarea id="kb" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
   </div>
@@ -578,6 +584,7 @@ $('modeBtn').hidden = !COARSE;
 setMode(mouseMode);
 
 stage.addEventListener('pointerdown', (e) => {
+  if (e.target.id === 'bareBtn') return; // the handle that brings the toolbar back
   if (e.pointerType !== 'touch') {
     if (e.target !== canvas) return;
     e.preventDefault();
@@ -756,14 +763,19 @@ kb.addEventListener('input', () => {
 });
 $('kbBtn').addEventListener('click', () => kb.focus());
 
+function setBare(on) { // hides the bars so the picture gets the whole screen
+  $('viewer').classList.toggle('bare', on);
+  applyView();
+}
+$('bareBtn').addEventListener('click', () => setBare(false));
 $('fsBtn').addEventListener('click', () => {
+  if (COARSE || !document.fullscreenEnabled) return setBare(true); // phones, tablets and the apps
   if (document.fullscreenElement) document.exitFullscreen();
   else if ($('viewer').requestFullscreen) {
     // In full screen, also catch keys the browser normally keeps (Esc, some shortcuts) where supported.
     $('viewer').requestFullscreen().then(() => { if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {}); }).catch(() => {});
   }
 });
-$('fsBtn').hidden = !document.fullscreenEnabled; // iPhone has no full screen for pages: use Add to Home Screen
 
 // ---------- More menu (phones) ----------
 $('lockBtn').addEventListener('click', () => send({ t: 'lock' }));

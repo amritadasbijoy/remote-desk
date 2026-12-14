@@ -11,9 +11,9 @@ I built it so I can travel without my laptop and still do emergency client work 
 ## What you can do with it
 
 - **See the screen live** in H.264 video at up to 1920 wide and 30 frames a second, with JPEG as a fallback.
-- **Control mouse and keyboard.** On a phone the screen works like a trackpad: slide to move, tap to click, double tap, two-finger tap for right click, two-finger scroll, double tap and hold to drag. There is also a direct Touch mode.
+- **Control mouse and keyboard.** On a phone the screen works like a trackpad: slide to move, tap to click, double tap, two-finger tap or a long press for right click, two-finger scroll, double tap and hold to drag. Slow slides move the pointer finely and a magnifier shows the exact spot. There is also a direct Touch mode.
 - **Type** with the phone keyboard, plus a key row with Esc, Tab, arrows, Del and sticky Cmd / Ctrl / Opt / Shift.
-- **Pinch to zoom** and pan around the picture.
+- **Pinch to zoom** and pan around the picture, or double tap with two fingers to zoom in on the pointer and back.
 - **Copy and paste** text between the phone and the computer.
 - **Send and fetch files** in the computer's home folder (up to 200 MB each, never overwrites).
 - **Pick a monitor** when the computer has more than one.
@@ -51,7 +51,8 @@ There are three parts.
 - Receives mouse, keyboard, clipboard and file messages and passes them to a small native helper (`helper/input.swift` on macOS, built with `swiftc` on first run; `helper/input.ps1` on Windows).
 - Serves the viewer page and a password login for direct use on your own network.
 - Connects **out** to the hub, so the computer needs no open port and no router changes.
-- Keeps the Mac awake while it runs.
+- Keeps the Mac awake while it runs and never locks it by itself.
+- **Lock** in the viewer locks the Mac and turns its display off. When you connect again the display wakes and you type the Mac's own password on its lock screen from the viewer. Optional: `"lockAfter": 2` in `config.json` locks the same way 2 minutes after the last viewer leaves.
 
 ### 2. Hub (`hub/hub.js`, runs on a small server)
 

@@ -68,6 +68,9 @@
   .pulse { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; pointer-events: none; z-index: 2;
     border: 2px solid var(--accent); animation: pulse 0.35s ease-out forwards; }
   .pulse.right { border-color: #ffb454; }
+  #loupe { position: absolute; top: 10px; left: 10px; width: 132px; height: 132px; border-radius: 50%; display: none; pointer-events: none; z-index: 3;
+    background: #000; border: 2px solid var(--accent); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6); }
+  #loupe.right { left: auto; right: 10px; }
   @keyframes pulse { from { transform: scale(0.3); opacity: 1; } to { transform: scale(1.4); opacity: 0; } }
   #screen { max-width: 100%; max-height: 100%; touch-action: none; cursor: default; display: block; outline: none; transform-origin: 0 0; }
   #notice { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); max-width: 90%;
@@ -118,6 +121,7 @@
       <button id="filesBtn" type="button" title="Get files from the computer or send files to it">Files</button>
       <label title="Use Ctrl as the Mac Command key"><input id="swap" type="checkbox"> Ctrl = Cmd</label>
       <button id="fsBtn" type="button">Full screen</button>
+      <button id="lockBtn" type="button" title="Lock the computer and turn its display off">Lock</button>
       <button id="outBtn" type="button">Log out</button>
     </div>
     <span class="spacer"></span>
@@ -142,6 +146,7 @@
   <div id="stage">
     <canvas id="screen" tabindex="0"></canvas>
     <svg id="cursor" width="16" height="22" viewBox="0 0 16 22" aria-hidden="true"><path d="M1 1v17l4.5-4 3 7 2.6-1.1-3-6.9H14z" fill="#4c8dff" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg>
+    <canvas id="loupe" aria-hidden="true"></canvas>
     <div id="notice" hidden></div>
     <textarea id="kb" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
   </div>
@@ -236,6 +241,7 @@ async function drawJpeg(data) {
     fitCanvas(bmp.width, bmp.height);
     ctx.drawImage(bmp, 0, 0);
     if (zoom !== 1) applyView();
+    drawLoupe();
     bmp.close();
   } catch { /* bad picture */ }
   decoding = false;
@@ -304,6 +310,7 @@ function drawVideo(frame) {
   ctx.drawImage(frame, 0, 0);
   frame.close();
   if (zoom !== 1) applyView();
+  drawLoupe();
 }
 
 function connect() {
@@ -447,14 +454,17 @@ window.addEventListener('resize', applyView);
 $('zoomBtn').addEventListener('click', () => { zoom = 1; applyView(); });
 
 // Mouse mode (default on phones): the screen works like a laptop trackpad.
-//   slide = move the pointer, tap = click, double tap = double click, two-finger tap = right click,
+//   slide = move the pointer (slow slides move it finely and show a magnifier), tap = click,
+//   double tap = double click, two-finger tap or holding still = right click,
 //   double tap and hold, then slide = drag, two fingers = scroll, pinch = zoom.
-// Touch mode: tap and drag directly on the picture.
+// Touch mode: tap and drag directly on the picture, hold still = right click.
+// Both: two-finger double tap = zoom in, again = back to the full view.
 const stage = $('stage');
 const COARSE = matchMedia('(pointer: coarse)').matches;
 let mouseMode = (localStorage.getItem('rd.mode') || (COARSE ? 'mouse' : 'touch')) === 'mouse';
 const ptr = { x: 0.5, y: 0.5 }; // pointer position in mouse mode, 0..1 of the remote screen
 let lastTap = 0, tapRun = 0, armed = false, touchStart = 0, twoTap = false;
+let holdTimer = 0, held = false, twoTapTimer = 0, lastTwoTap = 0;
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 
 function placeCursor() {
@@ -489,12 +499,79 @@ function clickAtPointer(b, c) {
   send({ t: 'down', b, c, x: ptr.x, y: ptr.y });
   send({ t: 'up', b, c, x: ptr.x, y: ptr.y });
 }
+// Magnifier: a round close-up of the picture around the pointer while it is being moved in Mouse mode.
+const loupe = $('loupe'), lctx = loupe.getContext('2d');
+const LOUPE = 132, ARROW = new Path2D('M0 0v17l4.5-4 3 7 2.6-1.1-3-6.9H13z');
+let loupeOn = false, loupeTimer = 0;
+function drawLoupe() {
+  if (!loupeOn || !canvas.width) return;
+  const dpr = Math.min(3, window.devicePixelRatio || 1), px = Math.round(LOUPE * dpr);
+  if (loupe.width !== px) loupe.width = loupe.height = px;
+  const r = canvas.getBoundingClientRect(), st = stage.getBoundingClientRect();
+  // keep it out of the pointer's way: it changes sides only when the pointer comes under it
+  const sx = r.left - st.left + ptr.x * r.width, sy = r.top - st.top + ptr.y * r.height;
+  if (sy < LOUPE + 30) {
+    if (sx < LOUPE + 30) loupe.classList.add('right');
+    else if (sx > st.width - LOUPE - 30) loupe.classList.remove('right');
+  }
+  const s = Math.min(4, Math.max(1, 3 * r.width / canvas.width)); // screen points per remote pixel inside the magnifier
+  const sw = LOUPE / s, k = px / sw;
+  const left = ptr.x * canvas.width - sw / 2, top = ptr.y * canvas.height - sw / 2;
+  const x0 = Math.max(0, left), y0 = Math.max(0, top);
+  const x1 = Math.min(canvas.width, left + sw), y1 = Math.min(canvas.height, top + sw);
+  lctx.setTransform(1, 0, 0, 1, 0, 0);
+  lctx.fillStyle = '#000';
+  lctx.fillRect(0, 0, px, px);
+  if (x1 > x0 && y1 > y0) lctx.drawImage(canvas, x0, y0, x1 - x0, y1 - y0, (x0 - left) * k, (y0 - top) * k, (x1 - x0) * k, (y1 - y0) * k);
+  lctx.setTransform(dpr, 0, 0, dpr, px / 2, px / 2); // the arrow's tip is the exact spot a click lands on
+  lctx.fillStyle = '#4c8dff'; lctx.strokeStyle = '#fff'; lctx.lineWidth = 1.2; lctx.lineJoin = 'round';
+  lctx.fill(ARROW); lctx.stroke(ARROW);
+}
+function showLoupe() {
+  clearTimeout(loupeTimer);
+  if (!loupeOn) { loupeOn = true; loupe.style.display = 'block'; }
+  drawLoupe();
+}
+function hideLoupeSoon() {
+  clearTimeout(loupeTimer);
+  loupeTimer = setTimeout(() => { loupeOn = false; loupe.style.display = 'none'; }, 900);
+}
+/** Two-finger double tap: zoom in on the pointer (Touch mode: on the tapped spot), or back to the full view. */
+function toggleZoom(cx, cy) {
+  if (zoom !== 1) { zoom = 1; applyView(); return; }
+  const r = canvas.getBoundingClientRect();
+  const fx = mouseMode ? ptr.x : clamp01((cx - r.left) / r.width), fy = mouseMode ? ptr.y : clamp01((cy - r.top) / r.height);
+  zoom = 3;
+  panX = stage.clientWidth / 2 - canvas.offsetLeft - fx * canvas.offsetWidth * zoom;
+  panY = stage.clientHeight / 2 - canvas.offsetTop - fy * canvas.offsetHeight * zoom;
+  applyView();
+}
+function twoFingerTap(now, cx, cy) {
+  clearTimeout(twoTapTimer);
+  if (now - lastTwoTap < 380) { lastTwoTap = 0; toggleZoom(cx, cy); return; }
+  lastTwoTap = now;
+  if (mouseMode) twoTapTimer = setTimeout(() => clickAtPointer(2, 1), 380); // waits a moment in case a second tap follows
+}
+function longPress(cx, cy) { // one finger held still = right click
+  if (touches.size !== 1 || touchMoved || touchScroll) return;
+  held = true;
+  if (mouseMode) clickAtPointer(2, 1);
+  else {
+    const p = pos({ clientX: cx, clientY: cy });
+    pulseAt(p.x, p.y, true);
+    send({ t: 'move', ...p });
+    send({ t: 'down', b: 2, c: 1, ...p });
+    send({ t: 'up', b: 2, c: 1, ...p });
+  }
+  if (navigator.vibrate) navigator.vibrate(15);
+}
 function setMode(on) {
   mouseMode = on;
   localStorage.setItem('rd.mode', on ? 'mouse' : 'touch');
   $('modeBtn').textContent = on ? 'Mouse' : 'Touch';
   send({ t: 'cursor', on: !on });
   placeCursor();
+  if (!on) { clearTimeout(loupeTimer); loupeOn = false; loupe.style.display = 'none'; }
 }
 $('modeBtn').addEventListener('click', () => setMode(!mouseMode));
 $('modeBtn').hidden = !COARSE;
@@ -512,11 +589,13 @@ stage.addEventListener('pointerdown', (e) => {
   }
   e.preventDefault();
   try { stage.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
-  touches.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY });
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, ts: e.timeStamp, px: ptr.x, py: ptr.y });
+  clearTimeout(holdTimer);
   if (touches.size === 1) {
-    touchDrag = false; touchMoved = false; touchScroll = false; twoTap = false;
+    touchDrag = false; touchMoved = false; touchScroll = false; twoTap = false; held = false;
     touchStart = e.timeStamp;
     armed = mouseMode && e.timeStamp - lastTap < 350; // a touch right after a tap can become a drag
+    if (!armed) holdTimer = setTimeout(longPress, 550, e.clientX, e.clientY);
   } else {
     touchScroll = true; gesture = null; twoTap = touches.size === 2;
     if (touches.size === 2) gStart = gLast = twoFingers();
@@ -529,19 +608,23 @@ stage.addEventListener('pointermove', (e) => {
   }
   const t = touches.get(e.pointerId);
   if (!t) return;
-  const dx = e.clientX - t.x, dy = e.clientY - t.y;
-  t.x = e.clientX; t.y = e.clientY;
+  const dx = e.clientX - t.x, dy = e.clientY - t.y, dt = Math.max(4, e.timeStamp - t.ts);
+  t.x = e.clientX; t.y = e.clientY; t.ts = e.timeStamp;
   if (touchScroll) { twoFingerMove(); return; }
+  if (held) return; // after a long press this finger does nothing more
   if (!touchMoved && Math.hypot(e.clientX - t.sx, e.clientY - t.sy) < 8) return;
   touchMoved = true;
+  clearTimeout(holdTimer);
   if (mouseMode) {
     if (armed && !touchDrag) { touchDrag = true; send({ t: 'down', b: 0, c: 1, x: ptr.x, y: ptr.y }); }
     const r = canvas.getBoundingClientRect();
-    const k = 1 + Math.min(1, Math.hypot(dx, dy) / 20); // faster slides travel further
+    const v = Math.hypot(dx, dy) / dt; // finger speed, points per millisecond
+    const k = Math.min(2, Math.max(0.3, 0.25 + v * 2.2)); // slow slides move the pointer finely, fast ones travel further
     ptr.x = clamp01(ptr.x + dx * k / r.width);
     ptr.y = clamp01(ptr.y + dy * k / r.height);
     keepPointerInView();
     placeCursor();
+    showLoupe();
     queueMove({ x: ptr.x, y: ptr.y });
     return;
   }
@@ -558,13 +641,25 @@ function pointerEnd(e) {
     send({ t: 'up', b: e.button === 2 ? 2 : 0, c: mouseCount, ...pos(e) });
     return;
   }
-  if (!touches.delete(e.pointerId)) return;
+  const t = touches.get(e.pointerId);
+  if (!t) return;
+  touches.delete(e.pointerId);
   if (touches.size > 0) return;
+  clearTimeout(holdTimer);
   const lifted = e.type === 'pointerup';
+  const twoFingerTapped = touchScroll && twoTap && !gesture && lifted && e.timeStamp - touchStart < 400;
+  if (held) { held = false; return; } // the long press already made its click
   if (mouseMode) {
+    hideLoupeSoon();
+    if (touchMoved && !touchDrag && !touchScroll && lifted && e.timeStamp - touchStart < 200
+        && Math.hypot(e.clientX - t.sx, e.clientY - t.sy) < 14) {
+      // a quick tap where the finger slipped a little: put the pointer back and click where it was
+      ptr.x = t.px; ptr.y = t.py; touchMoved = false;
+      placeCursor();
+    }
     if (touchDrag) send({ t: 'up', b: 0, c: 1, x: ptr.x, y: ptr.y });
     else if (touchScroll) {
-      if (twoTap && !gesture && lifted && e.timeStamp - touchStart < 400) clickAtPointer(2, 1); // two-finger tap
+      if (twoFingerTapped) twoFingerTap(e.timeStamp, gStart.cx, gStart.cy);
     } else if (!touchMoved && lifted) {
       const b = rightNext ? 2 : 0;
       tapRun = (b === 0 && e.timeStamp - lastTap < 400) ? Math.min(tapRun + 1, 3) : 1;
@@ -576,6 +671,7 @@ function pointerEnd(e) {
   }
   const p = pos(e);
   if (touchDrag) send({ t: 'up', b: 0, c: 1, ...p });
+  else if (twoFingerTapped) twoFingerTap(e.timeStamp, gStart.cx, gStart.cy);
   else if (!touchScroll && lifted) {
     const b = rightNext ? 2 : 0;
     const c = b === 0 ? clickCount(e) : 1;
@@ -670,6 +766,7 @@ $('fsBtn').addEventListener('click', () => {
 $('fsBtn').hidden = !document.fullscreenEnabled; // iPhone has no full screen for pages: use Add to Home Screen
 
 // ---------- More menu (phones) ----------
+$('lockBtn').addEventListener('click', () => send({ t: 'lock' }));
 const moreBox = $('moreBox');
 function closeMore() { moreBox.classList.remove('open'); $('moreBtn').classList.remove('on'); }
 $('moreBtn').addEventListener('click', () => {

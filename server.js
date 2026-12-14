@@ -445,6 +445,40 @@ let recentAnswers = [];    // answers per ping lately; a viewer that never answe
 let baseRtt = Infinity, goodRun = 0, holdUntil = 0, lastUpAt = 0, lastUpLevel = -1;
 const failedAt = new Array(16).fill(0); // when stepping up to a level last went badly
 const viewerCount = () => wss.clients.size + hubViewers;
+
+// ---------- display and lock ----------
+// The host never locks the computer by itself. The Lock button in the viewer locks the Mac and turns its display
+// off. A viewer joining wakes the display again, so the lock screen is there to type the computer's password into.
+// Optional: "lockAfter" in config.json (minutes) locks the same way that long after the last viewer left.
+let present = false, lockTimer = null, displayOff = false;
+function wakeDisplay() {
+  displayOff = false;
+  if (!WIN && !TEST) spawn('caffeinate', ['-u', '-t', '5'], { stdio: 'ignore' }).on('error', () => {});
+}
+function lockNow() {
+  if (TEST) return;
+  if (WIN) return void spawn('rundll32.exe', ['user32.dll,LockWorkStation'], { stdio: 'ignore' }).on('error', () => {});
+  displayOff = true;
+  execFile('ioreg', ['-n', 'Root', '-d1', '-a'], (err, out) => {
+    if (err || !String(out).includes('CGSSessionScreenIsLocked')) { input('key 12 1 10'); input('key 12 0 10'); } // Ctrl+Cmd+Q
+    setTimeout(() => {
+      if (!displayOff) return; // someone clicked or typed in the meantime
+      spawn('pmset', ['displaysleepnow'], { stdio: 'ignore' }).on('error', () => {});
+    }, 1500);
+  });
+}
+/** Call whenever a viewer joined or left. */
+function presence() {
+  if (WIN || TEST) return;
+  const on = viewerCount() > 0;
+  if (on) { clearTimeout(lockTimer); lockTimer = null; }
+  if (on && !present) wakeDisplay();
+  else if (!on && present) {
+    const minutes = Number(cfg.lockAfter) || 0;
+    if (minutes > 0 && !displayOff) lockTimer = setTimeout(() => { lockTimer = null; if (viewerCount() === 0) lockNow(); }, minutes * 60000);
+  }
+  present = on;
+}
 function setLevel(n) {
   n = Math.max(0, Math.min(MODES[mode].levels.length - 1, n));
   if (n === level) return;
@@ -643,7 +677,9 @@ const WIN_EXTENDED = new Set([54, 61, 62, 76, 115, 116, 117, 119, 121, 123, 124,
 
 function onMessage(m, from) { // from = the local viewer's socket, or null when it came through the hub
   if (!m || typeof m !== 'object') return;
+  if (displayOff && (m.t === 'down' || m.t === 'key')) wakeDisplay(); // after Lock, a click or key brings the display back
   switch (m.t) {
+    case 'lock': return lockNow();
     case 'move':
       return input(`move ${screen} ${num(m.x)} ${num(m.y)}`);
     case 'down':
@@ -719,6 +755,7 @@ server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => {
     ws.send(JSON.stringify(statusMsg()));
     input('info'); // refresh screen list and control status
+    presence();
     scheduleStart();
     checkMode(); // a newcomer has not said yet that it can do video
     ws.on('message', (data, isBinary) => {
@@ -728,6 +765,7 @@ server.on('upgrade', (req, socket, head) => {
     ws.on('error', () => {});
     ws.on('close', () => {
       if (helper) input('release');
+      presence();
       if (wss.clients.size === 0 && hubViewers === 0) stopStream(); else checkMode();
     });
   });
@@ -762,6 +800,7 @@ function hubConnect() {
     const before = hubViewers;
     hubViewers = Math.max(0, Number(m.viewers) || 0);
     if (hubViewers === 0) hubVideo = null;
+    presence();
     if (before === 0 && hubViewers > 0) ws.needKey = true;
     if (hubViewers > 0) { input('info'); scheduleStart(); ws.send(JSON.stringify(statusMsg())); }
     if (hubViewers < before && helper) input('release');
@@ -773,6 +812,7 @@ function hubConnect() {
     if (hubWs === ws) hubWs = null;
     if (hubViewers > 0 && helper) input('release');
     hubViewers = 0; hubVideo = null;
+    presence();
     if (wss.clients.size === 0) stopStream(); else checkMode();
     setTimeout(hubConnect, 5000).unref();
   });
@@ -781,7 +821,7 @@ function hubConnect() {
 // ---------- start ----------
 if (TEST) helperInfo = { trusted: true, capture: true, screens: [{ w: 1920, h: 1080 }] };
 else { buildHelper(); startHelper(); }
-// Keep the Mac awake while the host is running. (On Windows the input helper does this.)
+// Keep the Mac and its display awake while the host is running. (On Windows the input helper does this.)
 if (!WIN && !TEST) spawn('caffeinate', ['-dis', '-w', String(process.pid)], { stdio: 'ignore' }).on('error', () => {});
 
 function shutdown() { if (ff) ff.kill('SIGKILL'); if (helper) helper.kill(); process.exit(0); }

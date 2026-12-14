@@ -255,13 +255,14 @@ function viewerSet(id) {
   if (!viewers.has(id)) viewers.set(id, new Set());
   return viewers.get(id);
 }
-// Binary messages from a computer start with one byte: 1 = JPEG picture, 2 = video keyframe, 3 = video frame.
+// Binary messages from a computer start with one byte: 1 = JPEG picture, 2 = video keyframe, 3 = video frame, 4 = sound.
 function toViewers(id, data, binary) {
   const type = binary ? data[0] : 0;
   for (const v of viewerSet(id)) {
     if (v.readyState !== 1) continue;
     if (!binary) { v.send(data, { binary: false }); continue; }
     if (type === 1) { if (v.bufferedAmount < 1024 * 1024) v.send(data, { binary: true }); continue; } // skip slow viewers
+    if (type === 4) { if (v.wantsSound && v.bufferedAmount < 256 * 1024) v.send(data, { binary: true }); continue; }
     // Video: a viewer starts on a keyframe, and one that falls behind skips ahead to the next keyframe.
     if (v.bufferedAmount > 192 * 1024) { v.needKey = true; continue; }
     if (v.needKey !== false && type !== 2) continue;
@@ -275,7 +276,7 @@ function tellHost(id) {
 }
 
 // What a computer may send on to its viewers besides the picture: the speed check, clipboard text, file transfer.
-const HOST_TO_VIEWER = new Set(['ping', 'echo', 'clip', 'ls', 'file', 'chunk', 'done', 'fail', 'put-ack', 'put-done', 'apps']);
+const HOST_TO_VIEWER = new Set(['ping', 'echo', 'clip', 'ls', 'file', 'chunk', 'done', 'fail', 'put-ack', 'put-done', 'apps', 'sound']);
 
 function attachHost(id, ws) {
   const old = hosts.get(id);
@@ -289,6 +290,7 @@ function attachHost(id, ws) {
     if (v.lastCaps) ws.send(v.lastCaps);
     if (v.lastCursor) ws.send(v.lastCursor);
   }
+  tellSound(id);
   ws.on('message', (data, isBinary) => {
     if (isBinary) return toViewers(id, data, true);      // a screen frame
     const text = data.toString();
@@ -299,6 +301,7 @@ function attachHost(id, ws) {
       h.direct = typeof m.direct === 'string' && /^https:\/\/[a-z0-9.-]{4,120}$/i.test(m.direct) ? m.direct : null;
       return;
     }
+    if (m.t === 'sound' && m.error) for (const v of viewerSet(id)) v.wantsSound = false; // the computer gave up on sound
     if (m.t === 'status') { h.status = text; toViewers(id, text, false); }
     else if (HOST_TO_VIEWER.has(m.t)) toViewers(id, text, false);
   });
@@ -309,6 +312,15 @@ function attachHost(id, ws) {
     console.log('Computer offline: ' + id);
     toViewers(id, OFFLINE, false);
   });
+}
+
+// The computer captures sound only while at least one of its viewers wants it.
+function tellSound(id) {
+  const h = hosts.get(id);
+  if (!h || h.ws.readyState !== 1) return;
+  let on = false;
+  for (const v of viewerSet(id)) if (v.wantsSound) on = true;
+  h.ws.send(JSON.stringify({ t: 'sound', on }));
 }
 
 function attachViewer(id, ws) {
@@ -323,11 +335,12 @@ function attachViewer(id, ws) {
     if (!m || typeof m !== 'object' || m.t === 'hub') return; // viewers cannot send hub commands
     if (m.t === 'caps') ws.lastCaps = text;     // remembered in case the computer reconnects
     if (m.t === 'cursor') ws.lastCursor = text;
+    if (m.t === 'sound') { ws.wantsSound = m.on === true; return tellSound(id); }
     const host = hosts.get(id);
     if (host && host.ws.readyState === 1) host.ws.send(text);
   });
   ws.on('error', () => {});
-  ws.on('close', () => { viewerSet(id).delete(ws); tellHost(id); });
+  ws.on('close', () => { viewerSet(id).delete(ws); tellHost(id); if (ws.wantsSound) tellSound(id); });
 }
 
 function deviceForKey(key) {

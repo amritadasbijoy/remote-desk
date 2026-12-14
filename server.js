@@ -12,6 +12,8 @@ const CONFIG_PATH = process.env.RD_CONFIG || path.join(DIR, 'config.json');
 const HELPER_SRC = path.join(DIR, 'helper', 'input.swift');
 const HELPER_BIN = path.join(DIR, 'helper', 'input');
 const HELPER_WIN = path.join(DIR, 'helper', 'input.ps1');
+const AUDIO_SRC = path.join(DIR, 'helper', 'audio.swift');
+const AUDIO_BIN = path.join(DIR, 'helper', 'audio');
 const WIN = process.platform === 'win32';
 // RD_TEST=1: show a test pattern instead of the screen and send no mouse or keyboard input. For safe testing.
 const TEST = process.env.RD_TEST === '1';
@@ -36,11 +38,14 @@ if (Number(process.env.PORT)) cfg.port = Number(process.env.PORT);
 // ---------- input helper ----------
 function buildHelper() {
   if (WIN) return; // the Windows helper is a PowerShell script, nothing to build
-  const stale = !fs.existsSync(HELPER_BIN) ||
-    fs.statSync(HELPER_SRC).mtimeMs > fs.statSync(HELPER_BIN).mtimeMs;
-  if (!stale) return;
-  console.log('Building input helper...');
-  execFileSync('swiftc', ['-O', HELPER_SRC, '-o', HELPER_BIN], { stdio: 'inherit' });
+  buildOne(HELPER_SRC, HELPER_BIN, 'input');
+  try { buildOne(AUDIO_SRC, AUDIO_BIN, 'sound'); } // sound is an extra: the rest works without it
+  catch (e) { console.log('Sound helper could not be built: ' + e.message); }
+}
+function buildOne(src, bin, name) {
+  if (fs.existsSync(bin) && fs.statSync(src).mtimeMs <= fs.statSync(bin).mtimeMs) return;
+  console.log(`Building ${name} helper...`);
+  execFileSync('swiftc', ['-O', src, '-o', bin], { stdio: 'inherit' });
 }
 
 let helper = null;
@@ -193,7 +198,7 @@ const EOI = Buffer.from([0xff, 0xd9]);
 const AUD = Buffer.from([0, 0, 1, 9]); // start of every H.264 frame (access unit delimiter)
 
 // Every binary message starts with one byte that says what follows.
-const F_JPEG = 1, F_KEY = 2, F_DELTA = 3;
+const F_JPEG = 1, F_KEY = 2, F_DELTA = 3, F_SOUND = 4;
 
 // Two ways to send the picture. Each has quality levels, worst to best, and all levels of a mode are
 // encoded at the same time, so switching level is instant and nothing restarts.
@@ -270,6 +275,66 @@ function broadcastFrame(type, data) {
   const isKey = type === F_KEY;
   for (const c of wss.clients) { if (type === F_JPEG) sendJpeg(c, msg); else sendVideo(c, msg, isKey); }
   if (hubViewers > 0 && hubWs) { if (type === F_JPEG) sendJpeg(hubWs, msg); else sendVideo(hubWs, msg, isKey); }
+}
+
+// ---------- sound ----------
+// What the computer plays goes to the viewers that asked for it, as Opus: 48 kHz stereo, one packet every 20 ms.
+// The encoder is set to a fixed rate, so every packet is exactly SOUND_PACKET bytes and the stream needs no framing.
+const SOUND_KBPS = 96, SOUND_PACKET = SOUND_KBPS * 1000 / 8 / 50;
+let sound = null;      // { cap, enc } while running
+let hubSound = false;  // a viewer on the hub asked for sound
+function wantSound() {
+  if (hubSound && hubViewers > 0) return true;
+  for (const c of wss.clients) if (c.sound) return true;
+  return false;
+}
+function checkSound() { if (wantSound()) startSound(); else stopSound(); }
+function soundFailed(why) {
+  console.log('Sound: ' + why);
+  hubSound = false;
+  for (const c of wss.clients) c.sound = false;
+  stopSound();
+  broadcastJson({ t: 'sound', error: why });
+}
+function startSound() {
+  if (sound) return;
+  if (WIN) return soundFailed('Sound is not supported from a Windows computer yet.');
+  if (!TEST && !fs.existsSync(AUDIO_BIN)) return soundFailed('The sound helper is missing on the computer.');
+  const out = ['-c:a', 'libopus', '-b:a', SOUND_KBPS + 'k', '-vbr', 'off', '-frame_duration', '20', '-application', 'lowdelay',
+    '-map', '0:a', '-f', 'data', '-flush_packets', '1', 'pipe:1'];
+  const cap = TEST ? null : spawn(AUDIO_BIN, [], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const args = TEST ? ['-re', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-ac', '2', ...out]
+    : ['-fflags', 'nobuffer', '-probesize', '32', '-analyzeduration', '0', '-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', 'pipe:0', ...out];
+  const enc = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', ...args], { stdio: [cap ? 'pipe' : 'ignore', 'pipe', 'ignore'] });
+  const me = sound = { cap, enc };
+  let capErr = '';
+  if (cap) {
+    cap.stdout.pipe(enc.stdin);
+    enc.stdin.on('error', () => {});
+    cap.stderr.on('data', (d) => { capErr = (capErr + d).slice(-300); });
+    cap.on('error', () => {});
+    cap.on('close', () => { if (sound === me) soundFailed(capErr.trim().split('\n').pop() || 'Sound capture stopped.'); });
+  }
+  let rest = Buffer.alloc(0);
+  enc.stdout.on('data', (d) => {
+    rest = rest.length ? Buffer.concat([rest, d]) : d;
+    while (rest.length >= SOUND_PACKET) {
+      const msg = Buffer.concat([Buffer.from([F_SOUND]), rest.subarray(0, SOUND_PACKET)]);
+      rest = rest.subarray(SOUND_PACKET);
+      // Sound that is late is worthless: a viewer that falls behind just misses some.
+      for (const c of wss.clients) if (c.sound && c.readyState === 1 && c.bufferedAmount < 256 * 1024) c.send(msg, { binary: true });
+      if (hubSound && hubViewers > 0 && hubWs && hubWs.readyState === 1 && hubWs.bufferedAmount < 256 * 1024) hubWs.send(msg, { binary: true });
+    }
+  });
+  enc.on('error', () => {});
+  enc.on('close', () => { if (sound === me) soundFailed('The sound encoder stopped.'); });
+}
+function stopSound() {
+  if (!sound) return;
+  const { cap, enc } = sound;
+  sound = null;
+  if (cap) cap.kill();
+  enc.kill();
 }
 
 function captureArgs() {
@@ -784,6 +849,9 @@ function onMessage(m, from) { // from = the local viewer's socket, or null when 
       showCursor = !!m.on;
       if (ff) { stopStream(); startStream(); }
       return;
+    case 'sound':
+      if (from) from.sound = !!m.on; else hubSound = !!m.on;
+      return checkSound();
     case 'apps': return listApps();
     case 'open': return openApp(int(m.i, 0, 9999));
     case 'screen': {
@@ -819,6 +887,7 @@ server.on('upgrade', (req, socket, head) => {
     ws.on('close', () => {
       if (helper) input('release');
       presence();
+      checkSound();
       if (wss.clients.size === 0 && hubViewers === 0) stopStream(); else checkMode();
     });
   });
@@ -852,8 +921,9 @@ function hubConnect() {
     if (m.t !== 'hub') return onMessage(m, null); // input from a viewer
     const before = hubViewers;
     hubViewers = Math.max(0, Number(m.viewers) || 0);
-    if (hubViewers === 0) hubVideo = null;
+    if (hubViewers === 0) { hubVideo = null; hubSound = false; }
     presence();
+    checkSound();
     if (before === 0 && hubViewers > 0) ws.needKey = true;
     if (hubViewers > 0) { input('info'); scheduleStart(); ws.send(JSON.stringify(statusMsg())); }
     if (hubViewers < before && helper) input('release');
@@ -864,8 +934,9 @@ function hubConnect() {
     clearTimeout(alive);
     if (hubWs === ws) hubWs = null;
     if (hubViewers > 0 && helper) input('release');
-    hubViewers = 0; hubVideo = null;
+    hubViewers = 0; hubVideo = null; hubSound = false;
     presence();
+    checkSound();
     if (wss.clients.size === 0) stopStream(); else checkMode();
     setTimeout(hubConnect, 5000).unref();
   });

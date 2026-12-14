@@ -14,6 +14,7 @@ I built it so I can travel without my laptop and still do emergency client work 
 - **Control mouse and keyboard.** On a phone the screen works like a trackpad: slide to move, tap to click, double tap, two-finger tap or a long press for right click, two-finger scroll, double tap and hold to drag. Slow slides move the pointer finely and a magnifier shows the exact spot. There is also a Touch mode that works like a phone screen: tap to click, swipe to scroll (it glides on), rest a finger to aim with a magnifier and let go to click exactly there, tap with two fingers for a right click, tap and then slide to drag.
 - **Type** with the phone keyboard, plus a key row with Esc, Tab, arrows, Del and sticky Cmd / Ctrl / Opt / Shift.
 - **Apps list.** See what is running on the Mac and switch to it, or search everything installed and open it with one tap.
+- **Sound.** Tap Sound to hear what the Mac plays on your phone or iPad. The Mac keeps playing on its own speakers too. Needs macOS 13 or newer on the computer and iOS 26 (or a current Chrome, Edge or Safari) on the viewer.
 - **Pinch to zoom** and pan around the picture, or double tap with two fingers to zoom in on the pointer and back.
 - **Copy and paste** text between the phone and the computer.
 - **Send and fetch files** in the computer's home folder (up to 200 MB each, never overwrites).

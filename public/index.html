@@ -137,6 +137,7 @@
       <button id="copyBtn" type="button" title="Copy what is selected on the computer and bring the text here">Copy</button>
       <button id="filesBtn" type="button" title="Get files from the computer or send files to it">Files</button>
       <button id="appsBtn" type="button" title="Switch to a running app or open another one">Apps</button>
+      <button id="soundBtn" type="button" title="Hear what the computer plays, on this device">Sound</button>
       <label title="Use Ctrl as the Mac Command key"><input id="swap" type="checkbox"> Ctrl = Cmd</label>
       <button id="fsBtn" type="button">Full screen</button>
       <button id="lockBtn" type="button" title="Lock the computer and turn its display off">Lock</button>
@@ -351,7 +352,8 @@ function connect() {
     setState('Connected', true);
     resetVideo();
     send({ t: 'caps', h264: CAN_VIDEO && !videoOff, why: videoWhy, px: Math.round(Math.max(screen.width, screen.height) * (window.devicePixelRatio || 1)) }); // can this page decode video?
-    send({ t: 'cursor', on: !mouseMode }); // in Mouse mode this page draws the pointer itself
+    send({ t: 'cursor', on: !mouseMode && !COARSE }); // the computer's pointer is in the picture only for a desktop mouse
+    if (soundOn) send({ t: 'sound', on: true });
     const saved = localStorage.getItem(SCREEN_KEY);
     wantScreen = saved === null ? null : Number(saved);
   };
@@ -364,9 +366,10 @@ function connect() {
       else onExtra(m);
       return;
     }
-    // The first byte says what the rest is: 1 = a JPEG picture, 2 = video keyframe, 3 = video frame.
+    // The first byte says what the rest is: 1 = a JPEG picture, 2 = video keyframe, 3 = video frame, 4 = sound.
     const bytes = new Uint8Array(e.data);
-    if (bytes[0] === 1) drawJpeg(bytes.subarray(1));
+    if (bytes[0] === 4) feedSound(bytes.subarray(1));
+    else if (bytes[0] === 1) drawJpeg(bytes.subarray(1));
     else if (bytes[0] === 2 || bytes[0] === 3) feedVideo(bytes.subarray(1), bytes[0] === 2);
   };
   ws.onclose = async () => {
@@ -691,7 +694,7 @@ function setMode(on) {
   mouseMode = on;
   localStorage.setItem('rd.mode', on ? 'mouse' : 'touch');
   $('modeBtn').textContent = on ? 'Mouse' : 'Touch';
-  send({ t: 'cursor', on: !on });
+  send({ t: 'cursor', on: !on && !COARSE }); // touch screens: no pointer in the picture, a finger needs none
   placeCursor();
   if (!on) { clearTimeout(loupeTimer); loupeOn = false; loupe.style.display = 'none'; }
 }
@@ -943,6 +946,54 @@ $('fsBtn').addEventListener('click', () => {
   }
 });
 
+// ---------- sound from the computer ----------
+// The computer sends Opus packets of 20 ms. They are decoded here and played one after another, a little behind
+// (about 80 ms) so that small network hiccups are not heard.
+let soundOn = false, actx = null, adec = null, soundAt = 0, soundTs = 0;
+function soundNote(text) {
+  const n = $('notice');
+  n.textContent = text; n.hidden = false;
+  setTimeout(() => { if (n.textContent === text) n.hidden = true; }, 6000);
+}
+function playSound(data) {
+  const n = data.numberOfFrames, ch = data.numberOfChannels;
+  const buf = actx.createBuffer(ch, n, data.sampleRate);
+  for (let i = 0; i < ch; i++) data.copyTo(buf.getChannelData(i), { planeIndex: i, format: 'f32-planar' });
+  data.close();
+  const now = actx.currentTime;
+  if (soundAt > now + 0.3) return;              // too much waiting to be played: skip this bit to catch up
+  if (soundAt < now + 0.01) soundAt = now + 0.08; // ran dry (or just started): begin a little ahead again
+  const src = actx.createBufferSource();
+  src.buffer = buf; src.connect(actx.destination); src.start(soundAt);
+  soundAt += buf.duration;
+}
+function feedSound(bytes) {
+  if (!soundOn || !adec || adec.state !== 'configured') return;
+  adec.decode(new EncodedAudioChunk({ type: 'key', timestamp: soundTs, data: bytes }));
+  soundTs += 20000;
+}
+function setSound(on) {
+  if (on && (typeof AudioDecoder === 'undefined' || !(window.AudioContext || window.webkitAudioContext))) {
+    return soundNote('Sound needs a newer system on this device (iOS 26, or a current Chrome, Edge or Safari).');
+  }
+  soundOn = on;
+  $('soundBtn').classList.toggle('on', on);
+  send({ t: 'sound', on });
+  if (!on) {
+    if (adec && adec.state !== 'closed') adec.close();
+    adec = null;
+    if (actx) actx.suspend();
+    return;
+  }
+  if (navigator.audioSession) navigator.audioSession.type = 'playback'; // iPhone: play even with the ring switch on silent
+  if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000, latencyHint: 'interactive' });
+  actx.resume();
+  soundAt = 0;
+  adec = new AudioDecoder({ output: playSound, error: () => { if (soundOn) { setSound(false); soundNote('Sound stopped: this device could not decode it.'); } } });
+  adec.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
+}
+$('soundBtn').addEventListener('click', () => setSound(!soundOn));
+
 // ---------- More menu (phones) ----------
 $('lockBtn').addEventListener('click', () => send({ t: 'lock' }));
 const moreBox = $('moreBox');
@@ -1115,6 +1166,7 @@ $('bareApps').addEventListener('click', openApps);
 $('appsClose').addEventListener('click', closeApps);
 $('appsFind').addEventListener('input', showApps);
 window.onHostExtra = (m) => {
+  if (m.t === 'sound') { if (m.error && soundOn) { setSound(false); soundNote(m.error); } return; }
   if (m.t === 'apps') { apps = m.list || []; return showApps(); }
   if (m.t === 'clip') return showClip(m.s || '');
   if (m.t === 'ls') return showFolder(m);

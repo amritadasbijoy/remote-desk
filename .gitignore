@@ -13,6 +13,7 @@ android/local.properties
 # Dependencies and build output
 node_modules/
 helper/input
+helper/audio
 mac/build/
 android/build/
 android/app/build/

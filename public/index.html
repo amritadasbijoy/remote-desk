@@ -32,6 +32,7 @@
     gap: 6px; opacity: 0.6; }
   #bareBox button { padding: 2px 16px; border-radius: 0 0 10px 10px; font-size: 12px; }
   #viewer.bare #bareBox { display: flex; }
+  #bareBox button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
   @media (pointer: coarse) { #bareBox button { padding: 7px 16px; font-size: 13px; } } /* big enough for a finger */
   #bar { display: flex; align-items: center; gap: 8px; background: var(--panel);
     padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
@@ -172,6 +173,7 @@
       <button id="bareBtn" type="button" title="Show the toolbar again">Menu</button>
       <button id="bareKb" type="button" title="Open the keyboard">Keyboard</button>
       <button id="bareApps" type="button" title="Switch to a running app or open another one">Apps</button>
+      <button id="bareMic" type="button" title="Use this device's microphone on the computer">Mic</button>
     </div>
     <div id="notice" hidden></div>
     <textarea id="kb" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
@@ -999,16 +1001,17 @@ $('soundBtn').addEventListener('click', () => setSound(!soundOn));
 // ---------- this device's microphone, to the computer ----------
 // The voice goes up as plain 16-bit mono samples, about 23 times a second.
 let micOn = false, micStream = null, micCtx = null, micRate = 0;
+const MIC_BTNS = [$('micBtn'), $('bareMic')]; // in the toolbar, and as a small handle in full screen
 let micParts = null; // the sound nodes are kept here: Safari silences a microphone node that nothing refers to
 async function setMic(on) {
   if (!on) {
     if (micOn) send({ t: 'mic', on: false });
     micOn = false;
-    $('micBtn').classList.remove('on');
+    for (const b of MIC_BTNS) b.classList.remove('on');
     if (micStream) for (const t of micStream.getTracks()) t.stop();
     if (micCtx) micCtx.close();
     micStream = micCtx = micParts = null;
-    $('micBtn').style.boxShadow = '';
+    for (const b of MIC_BTNS) b.style.boxShadow = '';
     if (navigator.audioSession) navigator.audioSession.type = 'playback';
     return;
   }
@@ -1034,7 +1037,7 @@ async function setMic(on) {
       if (v > peak) peak = v; else if (-v > peak) peak = -v;
       out[i] = Math.max(-1, Math.min(1, v)) * 32767;
     }
-    $('micBtn').style.boxShadow = peak > 0.02 ? '0 0 0 3px #3fb950' : ''; // a green ring while it hears you
+    for (const b of MIC_BTNS) b.style.boxShadow = peak > 0.02 ? '0 0 0 3px #3fb950' : ''; // a green ring while it hears you
     if (!micOn || !ws || ws.readyState !== 1 || ws.bufferedAmount > 128 * 1024) return; // late speech is dropped
     ws.send(out.buffer);
   };
@@ -1044,10 +1047,10 @@ async function setMic(on) {
   src.connect(node); node.connect(quiet); quiet.connect(micCtx.destination);
   micParts = [src, node, quiet];
   micOn = true;
-  $('micBtn').classList.add('on');
+  for (const b of MIC_BTNS) b.classList.add('on');
   send({ t: 'mic', on: true, rate: micRate });
 }
-$('micBtn').addEventListener('click', () => setMic(!micOn));
+for (const b of MIC_BTNS) b.addEventListener('click', () => setMic(!micOn));
 
 // ---------- More menu (phones) ----------
 $('lockBtn').addEventListener('click', () => send({ t: 'lock' }));

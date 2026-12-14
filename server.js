@@ -377,7 +377,7 @@ function startMic(from, rate) {
     if (mine !== micTry) return; // turned off, or started again, while the device was looked up
     const proc = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-fflags', 'nobuffer', '-probesize', '32', '-analyzeduration', '0',
       '-f', 's16le', '-ar', String(rate), '-ac', '1', '-i', 'pipe:0', ...out], { stdio: ['pipe', 'ignore', 'ignore'] });
-    const me = mic = { proc, from, bytes: 0 };
+    const me = mic = { proc, from, bytes: 0, peak: 0 };
     proc.stdin.on('error', () => {});
     proc.on('error', () => {});
     proc.on('close', () => { if (mic === me) micFailed('The microphone player stopped on the computer.'); });
@@ -404,14 +404,15 @@ function micData(from, data) {
   const pipe = mic.proc.stdin;
   if (!pipe.writable || pipe.writableLength > 256 * 1024) return; // the player is behind: drop, do not pile up delay
   mic.bytes += data.length;
+  for (let i = 0; i + 1 < data.length; i += 32) { const v = Math.abs(data.readInt16LE(i)); if (v > mic.peak) mic.peak = v; } // for the log
   pipe.write(data);
 }
 function stopMic(from) {
   micTry++;
   if (!mic || (from !== undefined && mic.from !== from)) return;
-  const { proc, bytes } = mic;
+  const { proc, bytes, peak } = mic;
   mic = null;
-  console.log(`Microphone off after ${Math.round(bytes / 1024)} KB.`);
+  console.log(`Microphone off after ${Math.round(bytes / 1024)} KB, loudest ${Math.round(peak / 327.67)}%.`);
   proc.stdin.end();
   setTimeout(() => proc.kill(), 500).unref();
   giveInputBack();

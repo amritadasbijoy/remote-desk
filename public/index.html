@@ -355,7 +355,7 @@ function connect() {
     send({ t: 'caps', h264: CAN_VIDEO && !videoOff, why: videoWhy, px: Math.round(Math.max(screen.width, screen.height) * (window.devicePixelRatio || 1)) }); // can this page decode video?
     send({ t: 'cursor', on: !mouseMode && !COARSE }); // the computer's pointer is in the picture only for a desktop mouse
     if (soundOn) send({ t: 'sound', on: true });
-    if (micOn) send({ t: 'mic', on: true, rate: micCtx.sampleRate });
+    if (micOn) send({ t: 'mic', on: true, rate: micRate });
     const saved = localStorage.getItem(SCREEN_KEY);
     wantScreen = saved === null ? null : Number(saved);
   };
@@ -998,7 +998,8 @@ $('soundBtn').addEventListener('click', () => setSound(!soundOn));
 
 // ---------- this device's microphone, to the computer ----------
 // The voice goes up as plain 16-bit mono samples, about 23 times a second.
-let micOn = false, micStream = null, micCtx = null;
+let micOn = false, micStream = null, micCtx = null, micRate = 0;
+let micParts = null; // the sound nodes are kept here: Safari silences a microphone node that nothing refers to
 async function setMic(on) {
   if (!on) {
     if (micOn) send({ t: 'mic', on: false });
@@ -1006,7 +1007,8 @@ async function setMic(on) {
     $('micBtn').classList.remove('on');
     if (micStream) for (const t of micStream.getTracks()) t.stop();
     if (micCtx) micCtx.close();
-    micStream = micCtx = null;
+    micStream = micCtx = micParts = null;
+    $('micBtn').style.boxShadow = '';
     if (navigator.audioSession) navigator.audioSession.type = 'playback';
     return;
   }
@@ -1019,22 +1021,31 @@ async function setMic(on) {
     return soundNote('The microphone was not allowed on this device.');
   }
   const AC = window.AudioContext || window.webkitAudioContext;
-  try { micCtx = new AC({ sampleRate: 24000 }); } catch { micCtx = new AC(); } // 24 kHz is plenty for a voice
+  micCtx = new AC(); // the device's own rate: Safari gives silence when the microphone is asked for another one
   micCtx.resume();
-  const node = micCtx.createScriptProcessor(1024, 1, 1);
+  const step = micCtx.sampleRate >= 44100 ? 2 : 1; // send every second sample (averaged): about 24 kHz, plenty for a voice
+  micRate = Math.round(micCtx.sampleRate / step);
+  const node = micCtx.createScriptProcessor(2048, 1, 1);
   node.onaudioprocess = (e) => {
+    const f = e.inputBuffer.getChannelData(0), out = new Int16Array(Math.floor(f.length / step));
+    let peak = 0;
+    for (let i = 0; i < out.length; i++) {
+      const v = step === 2 ? (f[2 * i] + f[2 * i + 1]) / 2 : f[i];
+      if (v > peak) peak = v; else if (-v > peak) peak = -v;
+      out[i] = Math.max(-1, Math.min(1, v)) * 32767;
+    }
+    $('micBtn').style.boxShadow = peak > 0.02 ? '0 0 0 3px #3fb950' : ''; // a green ring while it hears you
     if (!micOn || !ws || ws.readyState !== 1 || ws.bufferedAmount > 128 * 1024) return; // late speech is dropped
-    const f = e.inputBuffer.getChannelData(0), out = new Int16Array(f.length);
-    for (let i = 0; i < f.length; i++) out[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
     ws.send(out.buffer);
   };
   const quiet = micCtx.createGain(); // the node must lead somewhere to run, but nothing should be heard here
   quiet.gain.value = 0;
-  micCtx.createMediaStreamSource(micStream).connect(node);
-  node.connect(quiet); quiet.connect(micCtx.destination);
+  const src = micCtx.createMediaStreamSource(micStream);
+  src.connect(node); node.connect(quiet); quiet.connect(micCtx.destination);
+  micParts = [src, node, quiet];
   micOn = true;
   $('micBtn').classList.add('on');
-  send({ t: 'mic', on: true, rate: micCtx.sampleRate });
+  send({ t: 'mic', on: true, rate: micRate });
 }
 $('micBtn').addEventListener('click', () => setMic(!micOn));
 

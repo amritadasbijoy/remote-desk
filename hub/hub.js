@@ -275,7 +275,7 @@ function tellHost(id) {
 }
 
 // What a computer may send on to its viewers besides the picture: the speed check, clipboard text, file transfer.
-const HOST_TO_VIEWER = new Set(['ping', 'echo', 'clip', 'ls', 'file', 'chunk', 'done', 'fail', 'put-ack', 'put-done']);
+const HOST_TO_VIEWER = new Set(['ping', 'echo', 'clip', 'ls', 'file', 'chunk', 'done', 'fail', 'put-ack', 'put-done', 'apps']);
 
 function attachHost(id, ws) {
   const old = hosts.get(id);

@@ -182,6 +182,7 @@
     <div class="head"><b>Apps on the computer</b><button id="appsClose" type="button">Close</button></div>
     <input id="appsFind" type="search" placeholder="Search apps" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false">
     <div id="appsList"></div>
+    <div id="appsNote" class="note"></div>
   </div>
   <div id="filesPanel" class="panel" hidden>
     <div class="head"><b id="filesPath">Home</b><span><button id="filesUp" type="button">Up</button> <button id="filesClose" type="button">Close</button></span></div>
@@ -1056,10 +1057,13 @@ $('filesInput').addEventListener('change', async (e) => {
 });
 // Messages from the computer that are not the picture or its status.
 // Apps: running apps first (tap to switch), then everything installed (tap to open). The box on top filters.
-let apps = [];
+let apps = null; // null = the list has not arrived yet
 function showApps() {
   const want = $('appsFind').value.trim().toLowerCase(), list = $('appsList');
   list.textContent = '';
+  const shown = (apps || []).filter((a) => !want || a.n.toLowerCase().includes(want)).length;
+  $('appsNote').textContent = !apps ? 'Getting the list from the computer…' : shown ? '' : 'No app with that name.';
+  if (!apps) return;
   apps.forEach((a, i) => {
     if (want && !a.n.toLowerCase().includes(want)) return;
     const row = document.createElement('button');
@@ -1076,6 +1080,8 @@ function openApps() {
   $('clipPanel').hidden = true; $('filesPanel').hidden = true;
   $('appsFind').value = '';
   $('appsPanel').hidden = false;
+  apps = null;
+  showApps();
   send({ t: 'apps' });
 }
 $('appsBtn').addEventListener('click', openApps);

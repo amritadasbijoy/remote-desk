@@ -699,6 +699,16 @@ $('modeBtn').addEventListener('click', () => setMode(!mouseMode));
 $('modeBtn').hidden = !COARSE;
 setMode(mouseMode);
 
+// A real mouse or trackpad (also one joined to an iPad) points straight at the spot. In Mouse mode the drawn
+// arrow follows it, so the arrow is always where the next click lands.
+function realMouse(e) {
+  const p = pos(e);
+  if (mouseMode) {
+    ptr.x = Math.min(1, Math.max(0, p.x)); ptr.y = Math.min(1, Math.max(0, p.y));
+    placeCursor();
+  }
+  return p;
+}
 stage.addEventListener('pointerdown', (e) => {
   if (e.target.closest('#bareBox')) return; // the small handles shown in full screen
   if (e.pointerType !== 'touch') {
@@ -707,7 +717,7 @@ stage.addEventListener('pointerdown', (e) => {
     try { canvas.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
     canvas.focus();
     mouseCount = clickCount(e);
-    send({ t: 'down', b: e.button === 2 ? 2 : 0, c: mouseCount, ...pos(e) });
+    send({ t: 'down', b: e.button === 2 ? 2 : 0, c: mouseCount, ...realMouse(e) });
     return;
   }
   e.preventDefault();
@@ -732,7 +742,7 @@ stage.addEventListener('pointerdown', (e) => {
 });
 stage.addEventListener('pointermove', (e) => {
   if (e.pointerType !== 'touch') {
-    if (e.target === canvas || canvas.hasPointerCapture(e.pointerId)) queueMove(pos(e));
+    if (e.target === canvas || canvas.hasPointerCapture(e.pointerId)) queueMove(realMouse(e));
     return;
   }
   const t = touches.get(e.pointerId);
@@ -854,7 +864,10 @@ function onKey(e, down) {
   }
   const f = (e.shiftKey ? 1 : 0) | (ctrl ? 2 : 0) | (e.altKey ? 4 : 0) | (cmd ? 8 : 0);
   send({ t: 'key', k: code, d: down, f });
+  // While Cmd is held, Apple devices never report the other key going up. Let it go now, or it stays down.
+  if (down && e.metaKey && !MOD_KEYS.has(code)) send({ t: 'key', k: code, d: false, f });
 }
+const MOD_KEYS = new Set([54, 55, 56, 57, 58, 59, 60, 61, 62]);
 window.addEventListener('keydown', (e) => onKey(e, true));
 window.addEventListener('keyup', (e) => onKey(e, false));
 // Leaving the page (for example Cmd+Tab) must not leave a key held down on the Mac.

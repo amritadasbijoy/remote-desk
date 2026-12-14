@@ -4,6 +4,7 @@ hub-config.json
 hub-sessions.json
 first-login.txt
 host.log
+mic-prev.txt
 ios/team.local
 android/local.properties
 *.keystore

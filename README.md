@@ -15,7 +15,7 @@ I built it so I can travel without my laptop and still do emergency client work 
 - **Type** with the phone keyboard, plus a key row with Esc, Tab, arrows, Del and sticky Cmd / Ctrl / Opt / Shift.
 - **Apps list.** See what is running on the Mac and switch to it, or search everything installed and open it with one tap.
 - **Sound.** Tap Sound to hear what the Mac plays on your phone or iPad. The Mac keeps playing on its own speakers too. Needs macOS 13 or newer on the computer and iOS 26 (or a current Chrome, Edge or Safari) on the viewer.
-- **Mic.** Tap Mic to use your phone's or iPad's microphone on the Mac. Your voice is played into a virtual sound device there (BlackHole by default, `brew install blackhole-2ch`; another device can be named with `"micDevice"` in `config.json`). In Zoom, Meet and other apps on the Mac, pick that device as the microphone. One viewer talks at a time.
+- **Mic.** Tap Mic to use your phone's or iPad's microphone on the Mac. Your voice is played into a virtual sound device there (BlackHole by default, `brew install blackhole-2ch`; another device can be named with `"micDevice"` in `config.json`). In Zoom, Meet and other apps on the Mac, pick that device as the microphone. While Mic is on, the Mac's sound input is switched to that device by itself, and switched back when you stop, so dictation and voice buttons on the Mac hear you with nothing to change by hand (`"micSwitchInput": false` in `config.json` turns this off). One viewer talks at a time.
 - **Pinch to zoom** and pan around the picture, or double tap with two fingers to zoom in on the pointer and back.
 - **Copy and paste** text between the phone and the computer.
 - **Send and fetch files** in the computer's home folder (up to 200 MB each, never overwrites).

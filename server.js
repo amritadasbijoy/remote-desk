@@ -342,6 +342,27 @@ function stopSound() {
 // sound device on the computer (BlackHole), which apps there can then pick as their microphone.
 let mic = null;  // { proc, from, bytes }   from = a direct viewer's socket, or null for a viewer on the hub
 let micTry = 0;
+// While a viewer talks, the computer's sound input is switched to the virtual device, so dictation and call apps
+// hear the viewer without any setting being changed by hand. Afterwards the input that was in use comes back.
+// The earlier input is also written to a file, so it is put back even if this program was stopped in between.
+const MIC_PREV = path.join(DIR, 'mic-prev.txt');
+function takeInput(want) {
+  execFile(AUDIO_BIN, ['input'], (err, out) => {
+    const uid = err ? '' : String(out).split('\t')[0].trim();
+    if (!uid || !mic) return;
+    execFile(AUDIO_BIN, ['input-name', want], (err2) => {
+      if (err2) return console.log('Microphone: could not switch the sound input of the computer.');
+      if (!fs.existsSync(MIC_PREV)) fs.writeFileSync(MIC_PREV, uid); // keep the oldest one: that is the user's own
+      if (!mic) giveInputBack(); // turned off while switching
+    });
+  });
+}
+function giveInputBack() {
+  let uid = '';
+  try { uid = fs.readFileSync(MIC_PREV, 'utf8').trim(); } catch { return; }
+  try { fs.unlinkSync(MIC_PREV); } catch { /* already gone */ }
+  if (uid && fs.existsSync(AUDIO_BIN)) execFile(AUDIO_BIN, ['input-uid', uid], () => {});
+}
 function micFailed(why) {
   console.log('Microphone: ' + why);
   stopMic();
@@ -375,6 +396,7 @@ function startMic(from, rate) {
       }
       if (index < 0) return micFailed('The microphone needs the free BlackHole sound device on the computer. It is not installed yet.');
       play(['-f', 'audiotoolbox', '-audio_device_index', String(index), '-']);
+      if (mic && cfg.micSwitchInput !== false) takeInput(want);
     });
 }
 function micData(from, data) {
@@ -392,6 +414,7 @@ function stopMic(from) {
   console.log(`Microphone off after ${Math.round(bytes / 1024)} KB.`);
   proc.stdin.end();
   setTimeout(() => proc.kill(), 500).unref();
+  giveInputBack();
 }
 
 function captureArgs() {
@@ -1005,7 +1028,7 @@ function hubConnect() {
 
 // ---------- start ----------
 if (TEST) helperInfo = { trusted: true, capture: true, screens: [{ w: 1920, h: 1080 }] };
-else { buildHelper(); startHelper(); }
+else { buildHelper(); startHelper(); if (!WIN) giveInputBack(); } // a microphone switch left over from a stopped run is undone
 // Keep the Mac and its display awake while the host is running. (On Windows the input helper does this.)
 if (!WIN && !TEST) spawn('caffeinate', ['-dis', '-w', String(process.pid)], { stdio: 'ignore' }).on('error', () => {});
 

@@ -23,7 +23,7 @@ command -v ffmpeg >/dev/null || { echo "ffmpeg not found"; exit 1; }
 
 # Copy the app. The installed config.json (password) is kept if it already exists.
 mkdir -p "$DEST" "$HOME/Library/LaunchAgents"
-rsync -a --delete --exclude config.json --exclude host.log "$SRC/" "$DEST/"
+rsync -a --delete --exclude config.json --exclude host.log --exclude mic-prev.txt "$SRC/" "$DEST/"
 if [ ! -f "$DEST/config.json" ] && [ -f "$SRC/config.json" ]; then
   cp -p "$SRC/config.json" "$DEST/config.json"
 fi

@@ -217,16 +217,21 @@ const MODES = {
       { name: 'HD+', width: 1920, fps: 30, kbps: 6000 },
     ],
   },
+  // Used instead of "video" when every viewer is connected straight to this computer (same Wi-Fi or the direct
+  // link) and none through the hub: the same levels plus one at the screen's full sharpness. It needs a fast
+  // network, so the quality control only climbs to it when answers stay quick. "ultra": false in config.json turns it off.
+  direct: { start: 3, levels: [] },
   jpeg: {
     start: 3,
     levels: [[0, 6], [0, 12], [1, 10], [1, 15], [1, 24], [2, 12], [2, 20], [2, 30]]
       .map(([pic, fps]) => ({ name: `${JPEGS[pic].name} ${fps}`, pic, fps })),
   },
 };
+MODES.direct.levels = [...MODES.video.levels, { name: 'Ultra HD', width: 3840, fps: 30, kbps: 24000, full: true }];
 let mode = 'jpeg';
 let level = MODES.jpeg.start;
 let lastFrameAt = 0;
-const levelName = () => MODES[mode].levels[level].name + (mode === 'video' ? ' video' : '');
+const levelName = () => MODES[mode].levels[level].name + (mode !== 'jpeg' ? ' video' : '');
 
 // Video is used only when every viewer said it can decode it.
 let hubVideo = null; // what the viewers on the hub said: true, false, or null = nothing yet
@@ -235,11 +240,13 @@ function wantMode() {
   let any = false;
   for (const c of wss.clients) { if (c.video !== true) return 'jpeg'; any = true; }
   if (hubViewers > 0) { if (hubVideo !== true) return 'jpeg'; any = true; }
-  return any ? 'video' : 'jpeg';
+  if (!any) return 'jpeg';
+  return hubViewers === 0 && cfg.ultra !== false ? 'direct' : 'video';
 }
 
 function statusMsg() {
-  return { t: 'status', screen, screens: helperInfo.screens.length || 1, control: helperInfo.trusted, error: streamError, q: levelName(), hub: hubHostName };
+  return { t: 'status', screen, screens: helperInfo.screens.length || 1, control: helperInfo.trusted, error: streamError, q: levelName(), hub: hubHostName,
+    sw: (helperInfo.screens[screen] || {}).w || 0 }; // sw: the screen's width in its own points, for 1:1 touch scrolling
 }
 function broadcastJson(obj) {
   const s = JSON.stringify(obj);
@@ -252,7 +259,8 @@ function sendJpeg(c, msg) {
 }
 function sendVideo(c, msg, isKey) {
   if (c.readyState !== 1) return;
-  if (c.bufferedAmount > 128 * 1024) { c.needKey = true; return; } // falling behind: skip ahead to the next keyframe
+  // Falling behind: skip ahead to the next keyframe. The full-sharpness level has far bigger frames, so it gets more room.
+  if (c.bufferedAmount > (MODES[mode].levels[level].full ? 1200 : 128) * 1024) { c.needKey = true; return; }
   if (c.needKey !== false && !isKey) return;                       // a viewer has to start on a keyframe
   c.needKey = false;
   c.send(msg, { binary: true });
@@ -301,7 +309,15 @@ function scheduleStart() {
   startTimer = setTimeout(() => { startTimer = null; if (viewerCount() > 0) startStream(); }, 300);
 }
 /** Restart the capture if what the viewers can do no longer matches how the picture is being sent. */
-function checkMode() { if (ff && wantMode() !== mode) { stopStream(); startStream(); } }
+function checkMode() { if (ff && (wantMode() !== mode || (mode === 'direct' && ultraWidth() !== ultraNow))) { stopStream(); startStream(); } }
+/** How wide the full-sharpness level should be: as wide as the biggest screen among the viewers, no more.
+ *  Pixels a viewer's screen cannot show only make its decoder and the network work harder. */
+let ultraNow = 0;
+function ultraWidth() {
+  let w = 0;
+  for (const c of wss.clients) w = Math.max(w, c.px || 3840);
+  return Math.min(3840, Math.max(1920, Math.ceil(w / 16) * 16));
+}
 
 function startStream() {
   if (ff) return;
@@ -311,14 +327,20 @@ function startStream() {
   const next = wantMode();
   if (next !== mode) { mode = next; level = MODES[mode].start; failedAt.fill(0); baseRtt = Infinity; goodRun = 0; }
   const maxW = Number(cfg.maxWidth) || 1920;
-  const outs = mode === 'video' ? MODES.video.levels : JPEGS;
-  const software = mode === 'video' && cfg.encoder !== 'hardware';
+  if (mode === 'direct') {
+    ultraNow = ultraWidth();
+    const top = MODES.direct.levels[MODES.direct.levels.length - 1];
+    top.width = ultraNow;
+    top.kbps = ultraNow > 2600 ? 24000 : 16000;
+  }
+  const outs = mode !== 'jpeg' ? MODES[mode].levels : JPEGS;
+  const software = mode !== 'jpeg' && cfg.encoder !== 'hardware';
   // One shared 30-a-second step, then one branch per level. (Measured: a branch with its own frame rate adds delay.)
   const graph = `[0:v]fps=30,split=${outs.length}${outs.map((o, i) => `[s${i}]`).join('')};` +
-    outs.map((o, i) => `[s${i}]scale='min(${Math.min(o.width, maxW)},iw)':-2${software ? ',format=yuv420p' : ''}[o${i}]`).join(';');
+    outs.map((o, i) => `[s${i}]scale='min(${o.full ? o.width : Math.min(o.width, maxW)},iw)':-2${software ? ',format=yuv420p' : ''}[o${i}]`).join(';');
   const args = ['-hide_banner', '-loglevel', 'error', ...captureArgs(), '-filter_complex', graph];
   outs.forEach((o, i) => {
-    if (mode === 'video') {
+    if (mode !== 'jpeg') {
       // A keyframe every 2 seconds, no B-frames, a marker in front of every frame.
       const enc = software
         // maxrate/bufsize keep any one frame (keyframes too) to about a quarter second of data, so no big bursts.
@@ -343,7 +365,7 @@ function startStream() {
     let scan = 0;
     const pipe = proc.stdio[3 + i];
     pipe.on('error', () => {});
-    if (procMode === 'video') {
+    if (procMode !== 'jpeg') {
       let arrivals = 0; // counts data events, to see whether anything arrived while a timer was waiting
       const emit = (au) => {
         first();
@@ -517,6 +539,35 @@ setInterval(() => {
   sentAt.set(pingId, now); sentAt.delete(pingId - 6);
   broadcastJson({ t: 'ping', id: pingId });
 }, 1000).unref();
+
+// ---------- apps (Mac) ----------
+// The viewer's Apps list: what is running (tap to switch to it) and what is installed (tap to open it).
+// The viewer sends back only a number from the list it was given, never a path or a name.
+let appList = [];
+function listApps() {
+  if (TEST) { appList = [{ n: 'Finder', r: 1 }, { n: 'Safari', r: 1 }, { n: 'Calculator' }, { n: 'Notes' }]; return broadcastJson({ t: 'apps', list: appList }); }
+  if (WIN) return broadcastJson({ t: 'apps', list: [] });
+  execFile('lsappinfo', ['list'], { maxBuffer: 4 * 1024 * 1024 }, async (err, out) => {
+    const apps = new Map(); // path -> { n, r, path }
+    for (const block of err ? [] : String(out).split(/^\s*\d+\) /m)) { // one block per running program
+      const m = /bundle path="([^"\n]+\.app)"/.exec(block);
+      if (m && block.includes('type="Foreground"')) apps.set(m[1], { n: path.basename(m[1], '.app'), r: 1, path: m[1] });
+    }
+    for (const dir of ['/Applications', '/Applications/Utilities', '/System/Applications', '/System/Applications/Utilities', path.join(os.homedir(), 'Applications')]) {
+      const names = await fs.promises.readdir(dir).catch(() => []);
+      for (const f of names) {
+        const full = path.join(dir, f);
+        if (f.endsWith('.app') && !f.startsWith('.') && !apps.has(full)) apps.set(full, { n: f.slice(0, -4), path: full });
+      }
+    }
+    appList = [...apps.values()].sort((a, b) => (b.r || 0) - (a.r || 0) || a.n.localeCompare(b.n));
+    broadcastJson({ t: 'apps', list: appList.map((a) => ({ n: a.n, r: a.r })) });
+  });
+}
+function openApp(i) {
+  const a = appList[i];
+  if (a && a.path && !TEST) execFile('open', ['-a', a.path], () => {});
+}
 
 // ---------- clipboard and files ----------
 // Paste: text from the viewer goes on this computer's clipboard and Cmd+V is pressed.
@@ -724,7 +775,7 @@ function onMessage(m, from) { // from = the local viewer's socket, or null when 
     case 'put-end': return endUpload(String(m.id));
     case 'caps': // can this viewer decode video?
       console.log(`Viewer (${from ? 'direct' : 'hub'}) video: ${m.h264 === true ? 'yes' : 'no - ' + String(m.why || 'no reason given').slice(0, 160)}`);
-      if (from) from.video = m.h264 === true;
+      if (from) { from.video = m.h264 === true; from.px = int(m.px, 0, 16000); }
       else if (m.h264 !== true) hubVideo = false;
       else if (hubVideo === null) hubVideo = true;
       return checkMode();
@@ -733,6 +784,8 @@ function onMessage(m, from) { // from = the local viewer's socket, or null when 
       showCursor = !!m.on;
       if (ff) { stopStream(); startStream(); }
       return;
+    case 'apps': return listApps();
+    case 'open': return openApp(int(m.i, 0, 9999));
     case 'screen': {
       const count = helperInfo.screens.length || 1;
       screen = int(m.i, 0, count - 1);

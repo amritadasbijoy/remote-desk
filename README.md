@@ -11,8 +11,9 @@ I built it so I can travel without my laptop and still do emergency client work 
 ## What you can do with it
 
 - **See the screen live** in H.264 video at up to 1920 wide and 30 frames a second, with JPEG as a fallback.
-- **Control mouse and keyboard.** On a phone the screen works like a trackpad: slide to move, tap to click, double tap, two-finger tap or a long press for right click, two-finger scroll, double tap and hold to drag. Slow slides move the pointer finely and a magnifier shows the exact spot. There is also a direct Touch mode.
+- **Control mouse and keyboard.** On a phone the screen works like a trackpad: slide to move, tap to click, double tap, two-finger tap or a long press for right click, two-finger scroll, double tap and hold to drag. Slow slides move the pointer finely and a magnifier shows the exact spot. There is also a Touch mode that works like a phone screen: tap to click, swipe to scroll (it glides on), rest a finger to aim with a magnifier and let go to click exactly there, tap with two fingers for a right click, tap and then slide to drag.
 - **Type** with the phone keyboard, plus a key row with Esc, Tab, arrows, Del and sticky Cmd / Ctrl / Opt / Shift.
+- **Apps list.** See what is running on the Mac and switch to it, or search everything installed and open it with one tap.
 - **Pinch to zoom** and pan around the picture, or double tap with two fingers to zoom in on the pointer and back.
 - **Copy and paste** text between the phone and the computer.
 - **Send and fetch files** in the computer's home folder (up to 200 MB each, never overwrites).
@@ -83,6 +84,7 @@ Two modes. The host picks one and changes level without restarting.
 - **Adapts to the network.** Once a second the host pings each viewer on the same connection as the picture. Late answers step the quality down, five good seconds step it up. A slow viewer gets fewer frames instead of a frozen screen.
 - **Low delay.** x264 with `-preset ultrafast -tune zerolatency`, screen captured at 60 a second and 30 sent, frames forwarded as soon as they are complete. On my MacBook a change on screen leaves the host about 76 ms later. The hardware encoder took about 300 ms because it holds frames back; `"encoder": "hardware"` selects it anyway if you prefer less CPU.
 - The toolbar shows the level and the network round trip, for example `HD+ video · 12 ms`.
+- **Ultra HD on a direct link.** When every viewer is connected straight to the computer (the fast direct link below, for example from another room on the same Wi-Fi) and nobody through the hub, one more level is added: the screen's full sharpness up to 3840 px wide at 24 Mbit/s. The host climbs to it only while the network keeps up. `"ultra": false` in `config.json` turns it off.
 
 Binary messages start with one byte: `1` JPEG, `2` video keyframe, `3` video frame.
 

@@ -138,6 +138,7 @@
       <button id="filesBtn" type="button" title="Get files from the computer or send files to it">Files</button>
       <button id="appsBtn" type="button" title="Switch to a running app or open another one">Apps</button>
       <button id="soundBtn" type="button" title="Hear what the computer plays, on this device">Sound</button>
+      <button id="micBtn" type="button" title="Use this device's microphone on the computer">Mic</button>
       <label title="Use Ctrl as the Mac Command key"><input id="swap" type="checkbox"> Ctrl = Cmd</label>
       <button id="fsBtn" type="button">Full screen</button>
       <button id="lockBtn" type="button" title="Lock the computer and turn its display off">Lock</button>
@@ -354,6 +355,7 @@ function connect() {
     send({ t: 'caps', h264: CAN_VIDEO && !videoOff, why: videoWhy, px: Math.round(Math.max(screen.width, screen.height) * (window.devicePixelRatio || 1)) }); // can this page decode video?
     send({ t: 'cursor', on: !mouseMode && !COARSE }); // the computer's pointer is in the picture only for a desktop mouse
     if (soundOn) send({ t: 'sound', on: true });
+    if (micOn) send({ t: 'mic', on: true, rate: micCtx.sampleRate });
     const saved = localStorage.getItem(SCREEN_KEY);
     wantScreen = saved === null ? null : Number(saved);
   };
@@ -994,6 +996,48 @@ function setSound(on) {
 }
 $('soundBtn').addEventListener('click', () => setSound(!soundOn));
 
+// ---------- this device's microphone, to the computer ----------
+// The voice goes up as plain 16-bit mono samples, about 23 times a second.
+let micOn = false, micStream = null, micCtx = null;
+async function setMic(on) {
+  if (!on) {
+    if (micOn) send({ t: 'mic', on: false });
+    micOn = false;
+    $('micBtn').classList.remove('on');
+    if (micStream) for (const t of micStream.getTracks()) t.stop();
+    if (micCtx) micCtx.close();
+    micStream = micCtx = null;
+    if (navigator.audioSession) navigator.audioSession.type = 'playback';
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return soundNote('The microphone needs a secure (https) link.');
+  if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; // iPhone: listen and talk at once
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch {
+    if (navigator.audioSession) navigator.audioSession.type = 'playback';
+    return soundNote('The microphone was not allowed on this device.');
+  }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  try { micCtx = new AC({ sampleRate: 24000 }); } catch { micCtx = new AC(); } // 24 kHz is plenty for a voice
+  micCtx.resume();
+  const node = micCtx.createScriptProcessor(1024, 1, 1);
+  node.onaudioprocess = (e) => {
+    if (!micOn || !ws || ws.readyState !== 1 || ws.bufferedAmount > 128 * 1024) return; // late speech is dropped
+    const f = e.inputBuffer.getChannelData(0), out = new Int16Array(f.length);
+    for (let i = 0; i < f.length; i++) out[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
+    ws.send(out.buffer);
+  };
+  const quiet = micCtx.createGain(); // the node must lead somewhere to run, but nothing should be heard here
+  quiet.gain.value = 0;
+  micCtx.createMediaStreamSource(micStream).connect(node);
+  node.connect(quiet); quiet.connect(micCtx.destination);
+  micOn = true;
+  $('micBtn').classList.add('on');
+  send({ t: 'mic', on: true, rate: micCtx.sampleRate });
+}
+$('micBtn').addEventListener('click', () => setMic(!micOn));
+
 // ---------- More menu (phones) ----------
 $('lockBtn').addEventListener('click', () => send({ t: 'lock' }));
 const moreBox = $('moreBox');
@@ -1167,6 +1211,7 @@ $('appsClose').addEventListener('click', closeApps);
 $('appsFind').addEventListener('input', showApps);
 window.onHostExtra = (m) => {
   if (m.t === 'sound') { if (m.error && soundOn) { setSound(false); soundNote(m.error); } return; }
+  if (m.t === 'mic') { if (m.error && micOn) { setMic(false); soundNote(m.error); } return; }
   if (m.t === 'apps') { apps = m.list || []; return showApps(); }
   if (m.t === 'clip') return showClip(m.s || '');
   if (m.t === 'ls') return showFolder(m);

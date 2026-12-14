@@ -337,6 +337,63 @@ function stopSound() {
   enc.kill();
 }
 
+// ---------- microphone ----------
+// One viewer at a time can talk. Its voice arrives as plain 16-bit mono samples and is played into a virtual
+// sound device on the computer (BlackHole), which apps there can then pick as their microphone.
+let mic = null;  // { proc, from, bytes }   from = a direct viewer's socket, or null for a viewer on the hub
+let micTry = 0;
+function micFailed(why) {
+  console.log('Microphone: ' + why);
+  stopMic();
+  broadcastJson({ t: 'mic', error: why });
+}
+function startMic(from, rate) {
+  stopMic();
+  const mine = ++micTry;
+  rate = int(rate, 8000, 48000);
+  if (WIN) return micFailed('The microphone is not supported to a Windows computer yet.');
+  const play = (out) => {
+    if (mine !== micTry) return; // turned off, or started again, while the device was looked up
+    const proc = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-fflags', 'nobuffer', '-probesize', '32', '-analyzeduration', '0',
+      '-f', 's16le', '-ar', String(rate), '-ac', '1', '-i', 'pipe:0', ...out], { stdio: ['pipe', 'ignore', 'ignore'] });
+    const me = mic = { proc, from, bytes: 0 };
+    proc.stdin.on('error', () => {});
+    proc.on('error', () => {});
+    proc.on('close', () => { if (mic === me) micFailed('The microphone player stopped on the computer.'); });
+    console.log(`Microphone on (${from ? 'direct' : 'hub'}, ${rate} Hz).`);
+  };
+  if (TEST) return play(['-f', 'null', '-']);
+  // Find the virtual device by name. ffmpeg prints its list of sound devices on the error stream.
+  const want = String(cfg.micDevice || 'BlackHole').toLowerCase();
+  execFile('ffmpeg', ['-hide_banner', '-f', 'lavfi', '-i', 'anullsrc', '-t', '0.1', '-f', 'audiotoolbox', '-list_devices', 'true', '-'],
+    { timeout: 8000 }, (err, so, se) => {
+      if (mine !== micTry) return;
+      let index = -1;
+      for (const line of String(se || '').split('\n')) {
+        const m = /\]\s*\[(\d+)\]\s+(.*),\s*\S+\s*$/.exec(line);
+        if (m && m[2].toLowerCase().includes(want)) { index = Number(m[1]); break; }
+      }
+      if (index < 0) return micFailed('The microphone needs the free BlackHole sound device on the computer. It is not installed yet.');
+      play(['-f', 'audiotoolbox', '-audio_device_index', String(index), '-']);
+    });
+}
+function micData(from, data) {
+  if (!mic || mic.from !== from || data.length > 65536) return;
+  const pipe = mic.proc.stdin;
+  if (!pipe.writable || pipe.writableLength > 256 * 1024) return; // the player is behind: drop, do not pile up delay
+  mic.bytes += data.length;
+  pipe.write(data);
+}
+function stopMic(from) {
+  micTry++;
+  if (!mic || (from !== undefined && mic.from !== from)) return;
+  const { proc, bytes } = mic;
+  mic = null;
+  console.log(`Microphone off after ${Math.round(bytes / 1024)} KB.`);
+  proc.stdin.end();
+  setTimeout(() => proc.kill(), 500).unref();
+}
+
 function captureArgs() {
   if (TEST) return ['-re', '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=30'];
   const cur = showCursor ? '1' : '0';
@@ -852,6 +909,9 @@ function onMessage(m, from) { // from = the local viewer's socket, or null when 
     case 'sound':
       if (from) from.sound = !!m.on; else hubSound = !!m.on;
       return checkSound();
+    case 'mic':
+      if (m.on) return startMic(from, m.rate);
+      return stopMic(from);
     case 'apps': return listApps();
     case 'open': return openApp(int(m.i, 0, 9999));
     case 'screen': {
@@ -880,7 +940,7 @@ server.on('upgrade', (req, socket, head) => {
     scheduleStart();
     checkMode(); // a newcomer has not said yet that it can do video
     ws.on('message', (data, isBinary) => {
-      if (isBinary) return;
+      if (isBinary) return micData(ws, data); // the only binary a viewer sends is its microphone
       try { onMessage(JSON.parse(data.toString()), ws); } catch { /* ignore bad input */ }
     });
     ws.on('error', () => {});
@@ -888,6 +948,7 @@ server.on('upgrade', (req, socket, head) => {
       if (helper) input('release');
       presence();
       checkSound();
+      stopMic(ws);
       if (wss.clients.size === 0 && hubViewers === 0) stopStream(); else checkMode();
     });
   });
@@ -915,13 +976,13 @@ function hubConnect() {
   });
   ws.on('ping', beat);
   ws.on('message', (data, isBinary) => {
-    if (isBinary) return;
+    if (isBinary) return micData(null, data);
     let m; try { m = JSON.parse(data.toString()); } catch { return; }
     if (!m || typeof m !== 'object') return;
     if (m.t !== 'hub') return onMessage(m, null); // input from a viewer
     const before = hubViewers;
     hubViewers = Math.max(0, Number(m.viewers) || 0);
-    if (hubViewers === 0) { hubVideo = null; hubSound = false; }
+    if (hubViewers === 0) { hubVideo = null; hubSound = false; stopMic(null); }
     presence();
     checkSound();
     if (before === 0 && hubViewers > 0) ws.needKey = true;
@@ -934,7 +995,7 @@ function hubConnect() {
     clearTimeout(alive);
     if (hubWs === ws) hubWs = null;
     if (hubViewers > 0 && helper) input('release');
-    hubViewers = 0; hubVideo = null; hubSound = false;
+    hubViewers = 0; hubVideo = null; hubSound = false; stopMic(null);
     presence();
     checkSound();
     if (wss.clients.size === 0) stopStream(); else checkMode();

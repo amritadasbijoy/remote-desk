@@ -276,7 +276,7 @@ function tellHost(id) {
 }
 
 // What a computer may send on to its viewers besides the picture: the speed check, clipboard text, file transfer.
-const HOST_TO_VIEWER = new Set(['ping', 'echo', 'clip', 'ls', 'file', 'chunk', 'done', 'fail', 'put-ack', 'put-done', 'apps', 'sound']);
+const HOST_TO_VIEWER = new Set(['ping', 'echo', 'clip', 'ls', 'file', 'chunk', 'done', 'fail', 'put-ack', 'put-done', 'apps', 'sound', 'mic']);
 
 function attachHost(id, ws) {
   const old = hosts.get(id);
@@ -302,6 +302,7 @@ function attachHost(id, ws) {
       return;
     }
     if (m.t === 'sound' && m.error) for (const v of viewerSet(id)) v.wantsSound = false; // the computer gave up on sound
+    if (m.t === 'mic' && m.error) for (const v of viewerSet(id)) v.micOn = false;
     if (m.t === 'status') { h.status = text; toViewers(id, text, false); }
     else if (HOST_TO_VIEWER.has(m.t)) toViewers(id, text, false);
   });
@@ -329,18 +330,32 @@ function attachViewer(id, ws) {
   ws.send(h ? (h.status || JSON.stringify({ t: 'status', screen: 0, screens: 1, control: true, error: '' })) : OFFLINE);
   tellHost(id);
   ws.on('message', (data, isBinary) => {
-    if (isBinary) return;
+    if (isBinary) { // the viewer's microphone, while it is the one talking
+      const host = hosts.get(id);
+      if (ws.micOn && data.length <= 65536 && host && host.ws.readyState === 1 && host.ws.bufferedAmount < 256 * 1024) host.ws.send(data, { binary: true });
+      return;
+    }
     const text = data.toString();
     let m; try { m = JSON.parse(text); } catch { return; }
     if (!m || typeof m !== 'object' || m.t === 'hub') return; // viewers cannot send hub commands
     if (m.t === 'caps') ws.lastCaps = text;     // remembered in case the computer reconnects
     if (m.t === 'cursor') ws.lastCursor = text;
     if (m.t === 'sound') { ws.wantsSound = m.on === true; return tellSound(id); }
+    if (m.t === 'mic') { // one viewer talks at a time: the newest one
+      if (m.on === true) for (const v of viewerSet(id)) v.micOn = v === ws;
+      else if (!ws.micOn) return;
+      else ws.micOn = false;
+    }
     const host = hosts.get(id);
     if (host && host.ws.readyState === 1) host.ws.send(text);
   });
   ws.on('error', () => {});
-  ws.on('close', () => { viewerSet(id).delete(ws); tellHost(id); if (ws.wantsSound) tellSound(id); });
+  ws.on('close', () => {
+    viewerSet(id).delete(ws); tellHost(id);
+    if (ws.wantsSound) tellSound(id);
+    const host = hosts.get(id);
+    if (ws.micOn && host && host.ws.readyState === 1) host.ws.send(JSON.stringify({ t: 'mic', on: false }));
+  });
 }
 
 function deviceForKey(key) {

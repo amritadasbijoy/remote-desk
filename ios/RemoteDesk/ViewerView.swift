@@ -80,6 +80,7 @@ struct HostPage: UIViewRepresentable {
         context.coordinator.homeHost = url.host?.lowercased() ?? ""
         view.hideKeyboardBar()
         view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
         view.isOpaque = false
         view.backgroundColor = .black
         view.scrollView.isScrollEnabled = false   // the page handles all touches itself
@@ -97,7 +98,16 @@ struct HostPage: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+        // The Mic button: only your own Remote Desk page may use the microphone, and only the microphone.
+        // iOS itself still asks you once whether this app may use it.
+        func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                     initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                     decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+            let host = origin.host.lowercased() // the same pages the app is willing to open: the hub and the Fast link
+            decisionHandler(type == .microphone && (host == homeHost || host.hasSuffix(".ts.net")) ? .grant : .deny)
+        }
+
         let onResult: (String?) -> Void
         var loaded = 0
         var homeHost = ""

@@ -11,6 +11,8 @@
 	<!-- A mouse or trackpad joined to an iPad is reported as a real mouse, not as a finger. -->
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Remote Desk sends your voice to your own computer when you turn Mic on.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Remote Desk connects to your own computer on your network.</string>
 </dict>

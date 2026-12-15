@@ -758,9 +758,11 @@ function homePath(rel) {
 }
 const relPath = (full) => path.relative(HOME, full).split(path.sep).join('/');
 
+// Without a language setting (as when the host starts by itself at login) pbcopy and pbpaste ruin everything but English.
+const UTF8 = { ...process.env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' };
 function setClipboard(text, done) {
   if (TEST) { testClipboard = text; return done(); }
-  const p = spawn(WIN ? 'clip' : 'pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'] });
+  const p = spawn(WIN ? 'clip' : 'pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'], env: UTF8 });
   p.on('error', () => {});
   p.on('close', done);
   p.stdin.on('error', () => {});
@@ -769,7 +771,7 @@ function setClipboard(text, done) {
 function getClipboard(done) {
   if (TEST) return done(testClipboard);
   const [cmd, args] = WIN ? ['powershell.exe', ['-NoProfile', '-Command', 'Get-Clipboard -Raw']] : ['pbpaste', []];
-  execFile(cmd, args, { maxBuffer: 2 * 1024 * 1024 }, (err, out) => done(err ? '' : String(out)));
+  execFile(cmd, args, { maxBuffer: 2 * 1024 * 1024, env: UTF8 }, (err, out) => done(err ? '' : String(out)));
 }
 /** Presses a letter with Cmd (Ctrl on Windows): 8 = C, 9 = V. */
 function pressShortcut(macKey) {
@@ -935,7 +937,10 @@ function onMessage(m, from) { // from = the local viewer's socket, or null when 
       return;
     case 'paste':
       if (typeof m.s !== 'string' || !m.s) return;
-      return setClipboard(m.s.slice(0, 200000), () => pressShortcut(9));
+      return setClipboard(m.s.slice(0, 200000), () => {
+        pressShortcut(9);
+        if (m.enter === true) setTimeout(() => { input('key 36 1 0'); input('key 36 0 0'); }, 400); // after the app took the text in
+      });
     case 'copy':
       pressShortcut(8);
       return void setTimeout(() => getClipboard((text) => broadcastJson({ t: 'clip', s: text.slice(0, 100000) })), 300);

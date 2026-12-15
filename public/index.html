@@ -33,7 +33,7 @@
   #bareBox button { padding: 2px 16px; border-radius: 10px; font-size: 12px; white-space: nowrap;
     background: var(--panel); border: 1px solid var(--line); color: var(--text); }
   #viewer.bare #bareBox { display: flex; }
-  #bareRow { display: flex; gap: 6px; }
+  #bareRow { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; width: max-content; max-width: 96vw; }
   #bareRow[hidden] { display: none; }
   #bareBox.open { opacity: 1; }
   #bareBox button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -104,6 +104,8 @@
   .panel .note { color: var(--dim); font-size: 13px; min-height: 18px; }
   #clipText { width: 100%; height: 140px; resize: none; background: var(--bg); color: var(--text); border: 1px solid var(--line);
     border-radius: 8px; padding: 8px; font: 13px/1.4 ui-monospace, Menlo, monospace; }
+  #writeText { width: 100%; height: 190px; min-height: 80px; flex: 0 1 auto; resize: none; background: var(--bg); color: var(--text);
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; } /* 16px: iPhone zooms in on anything smaller */
   #appsFind { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; font: inherit; }
   #appsList { overflow-y: auto; min-height: 60px; border: 1px solid var(--line); border-radius: 8px; }
   #appsList button { display: flex; width: 100%; justify-content: space-between; gap: 12px; border: 0; border-bottom: 1px solid var(--line);
@@ -142,6 +144,7 @@
       <button id="rcBtn" type="button" title="Next tap is a right click">Right click</button>
       <button id="pasteBtn" type="button" title="Paste this device's clipboard text on the computer">Paste</button>
       <button id="copyBtn" type="button" title="Copy what is selected on the computer to this device">Copy</button>
+      <button id="writeBtn" type="button" title="Write a longer text here first, then put it on the computer">Write</button>
       <button id="filesBtn" type="button" title="Get files from the computer or send files to it">Files</button>
       <button id="appsBtn" type="button" title="Switch to a running app or open another one">Apps</button>
       <button id="soundBtn" type="button" title="Hear what the computer plays, on this device">Sound</button>
@@ -180,6 +183,7 @@
       <div id="bareRow" hidden>
         <button id="bareMic" type="button" title="Use this device's microphone on the computer">Mic</button>
         <button id="bareKb" type="button" title="Open the keyboard">Keyboard</button>
+        <button id="bareWrite" type="button" title="Write a longer text here first, then put it on the computer">Write</button>
         <button id="bareCopy" type="button" title="Copy what is selected on the computer to this device">Copy</button>
         <button id="bareApps" type="button" title="Switch to a running app or open another one">Apps</button>
         <button id="bareMenu" type="button" title="Show the toolbar again">Menu</button>
@@ -194,6 +198,15 @@
     <textarea id="clipText" readonly></textarea>
     <button id="clipCopy" class="primary" type="button">Copy to this device</button>
     <div id="clipNote" class="note"></div>
+  </div>
+  <div id="writePanel" class="panel" hidden>
+    <div class="head"><b>Write for the computer</b><button id="writeClose" type="button">Close</button></div>
+    <textarea id="writeText" placeholder="Click where the text should go on the computer, then write here."></textarea>
+    <div id="writeNote" class="note"></div>
+    <div class="foot">
+      <button id="writePut" type="button" title="Put the text where the computer's cursor is">Insert</button>
+      <button id="writeSend" class="primary" type="button" title="Put the text there and press Return">Insert + Return</button>
+    </div>
   </div>
   <div id="appsPanel" class="panel" hidden>
     <div class="head"><b>Apps on the computer</b><button id="appsClose" type="button">Close</button></div>
@@ -904,7 +917,7 @@ swap.parentElement.hidden = matchMedia('(pointer: coarse)').matches; // phones h
 
 function onKey(e, down) {
   if ($('viewer').hidden) return;
-  if (e.target instanceof HTMLSelectElement || e.target === swap || e.target.id === 'appsFind') return;
+  if (e.target instanceof HTMLSelectElement || e.target === swap || e.target.id === 'appsFind' || e.target.id === 'writeText') return;
   let code = KEYS[e.code];
   if (code === undefined) return; // phone keyboards: handled by the text box below
   e.preventDefault();
@@ -954,14 +967,36 @@ keysRow.addEventListener('mousedown', (e) => e.preventDefault());
 const touchDevice = matchMedia('(pointer: coarse)').matches;
 keysRow.hidden = !touchDevice;
 kb.value = ' ';
-kb.addEventListener('input', () => {
-  const v = kb.value;
-  if (v.length === 0) tapKey(51);
-  else for (const part of v.slice(1).split(/(\n)/)) {
+function typeText(text) {
+  for (const part of text.split(/(\n)/)) {
     if (part === '\n') tapKey(36);
     else if (mods && part.length === 1 && charKey(part) !== undefined) tapKey(charKey(part)); // e.g. Cmd + C
     else if (part) send({ t: 'text', s: part });
   }
+}
+// Some keyboards build a word before it is final (Bangla by sound, Chinese, most Android ones). The box must not be
+// touched while they do, or letters get lost or doubled. Plain English letters still go out at once and are taken
+// back if the word turns into something else. Other scripts go out when the word is final.
+let composing = false, composed = ''; // composed = what the computer already has of the word being built
+function syncWord(word) {
+  let same = 0;
+  while (same < word.length && same < composed.length && word[same] === composed[same]) same++;
+  for (let i = composed.length; i > same; i--) tapKey(51);
+  typeText(word.slice(same));
+  composed = word;
+}
+kb.addEventListener('compositionstart', () => { composing = true; composed = ''; });
+kb.addEventListener('compositionend', () => {
+  composing = false;
+  syncWord(kb.value.replace(/^ /, ''));
+  composed = '';
+  kb.value = ' ';
+});
+kb.addEventListener('input', () => {
+  const v = kb.value;
+  if (composing) { if (/^[ -~]*$/.test(v)) syncWord(v.replace(/^ /, '')); return; }
+  if (v.length === 0) tapKey(51);
+  else typeText(v.slice(1));
   kb.value = ' ';
 });
 // The Keyboard buttons open the keyboard, and close it when it is already open.
@@ -977,7 +1012,7 @@ function kbShown(on) {
   applyView();
 }
 kb.addEventListener('focus', () => kbShown(true));
-kb.addEventListener('blur', () => { clearMods(); kbShown(false); }); // a Cmd or Ctrl left on would turn the next letter into a shortcut
+kb.addEventListener('blur', () => { composing = false; clearMods(); kbShown(false); }); // a Cmd or Ctrl left on would turn the next letter into a shortcut
 
 function setBare(on) { // hides the bars so the picture gets the whole screen
   $('viewer').classList.toggle('bare', on);
@@ -1247,9 +1282,37 @@ $('clipCopy').addEventListener('click', async () => {
 function showClip(text) {
   $('clipText').value = text;
   $('clipNote').textContent = '';
-  $('filesPanel').hidden = true;
+  $('filesPanel').hidden = $('writePanel').hidden = true;
   $('clipPanel').hidden = false;
 }
+
+// ---------- writing a longer text here first ----------
+// It is put on the computer as one paste, so a new line does not send a half-written chat message there.
+const writeText = $('writeText');
+writeText.value = localStorage.getItem('rd.draft') || ''; // a draft survives the page being closed
+writeText.addEventListener('input', () => localStorage.setItem('rd.draft', writeText.value));
+function openWrite() {
+  $('clipPanel').hidden = $('filesPanel').hidden = $('appsPanel').hidden = true;
+  $('writeNote').textContent = '';
+  $('writePanel').hidden = false;
+  writeText.focus();
+}
+function closeWrite() { writeText.blur(); $('writePanel').hidden = true; }
+function putWritten(enter) {
+  const s = writeText.value;
+  if (!s.trim()) return void ($('writeNote').textContent = 'Write something first.');
+  if (new Blob([s]).size > 150000) return void ($('writeNote').textContent = 'This is too long to send at once. Send it in parts.');
+  if (!ws || ws.readyState !== 1 || hostDown) return void ($('writeNote').textContent = 'Not connected right now. Your text is kept here.');
+  send({ t: 'paste', s, enter });
+  writeText.value = '';
+  localStorage.removeItem('rd.draft');
+  closeWrite();
+}
+$('writeBtn').addEventListener('click', openWrite);
+$('bareWrite').addEventListener('click', openWrite);
+$('writeClose').addEventListener('click', closeWrite);
+$('writePut').addEventListener('click', () => putWritten(false));
+$('writeSend').addEventListener('click', () => putWritten(true));
 
 // ---------- files ----------
 const PIECE = 48 * 1024;
@@ -1275,7 +1338,7 @@ function fromBase64(b64) {
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
-$('filesBtn').addEventListener('click', () => { $('clipPanel').hidden = true; $('appsPanel').hidden = true; $('filesPanel').hidden = false; fileNote(''); send({ t: 'ls', path: filesDir }); });
+$('filesBtn').addEventListener('click', () => { $('clipPanel').hidden = $('writePanel').hidden = true; $('appsPanel').hidden = true; $('filesPanel').hidden = false; fileNote(''); send({ t: 'ls', path: filesDir }); });
 $('filesClose').addEventListener('click', () => { $('filesPanel').hidden = true; });
 $('filesUp').addEventListener('click', () => send({ t: 'ls', path: filesDir.split('/').slice(0, -1).join('/') }));
 function showFolder(m) {
@@ -1368,7 +1431,7 @@ function showApps() {
 }
 function closeApps() { $('appsFind').blur(); $('appsPanel').hidden = true; }
 function openApps() {
-  $('clipPanel').hidden = true; $('filesPanel').hidden = true;
+  $('clipPanel').hidden = $('filesPanel').hidden = $('writePanel').hidden = true;
   $('appsFind').value = '';
   $('appsPanel').hidden = false;
   apps = null;

@@ -18,6 +18,7 @@ I built it so I can travel without my laptop and still do emergency client work 
 - **Mic.** Tap Mic to use your phone's or iPad's microphone on the Mac. Your voice is played into a virtual sound device there (BlackHole by default, `brew install blackhole-2ch`; another device can be named with `"micDevice"` in `config.json`). In Zoom, Meet and other apps on the Mac, pick that device as the microphone. While Mic is on, the Mac's sound input is switched to that device by itself, and switched back when you stop, so dictation and voice buttons on the Mac hear you with nothing to change by hand (`"micSwitchInput": false` in `config.json` turns this off). One viewer talks at a time.
 - **Pinch to zoom** and pan around the picture, or double tap with two fingers to zoom in on the pointer and back.
 - **Copy and paste** text between the phone and the computer.
+- **Write** a longer text on the phone first, check it, then put it on the computer in one go, with or without Return.
 - **Send and fetch files** in the computer's home folder (up to 200 MB each, never overwrites).
 - **Pick a monitor** when the computer has more than one.
 - **Log in from anywhere** through your own hub website with a password and an authenticator code, and see all your computers in one list.

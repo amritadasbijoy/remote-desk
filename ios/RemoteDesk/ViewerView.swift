@@ -8,6 +8,8 @@ struct ViewerView: View {
     @State private var problem: String?
     @State private var reload = 0
     @State private var loading = true
+    @State private var expiry = expiringSoon()
+    @AppStorage("expirySeen") private var expirySeen = 0.0 // when OK was last tapped: the reminder then waits 12 hours
 
     var body: some View {
         ZStack {
@@ -36,11 +38,37 @@ struct ViewerView: View {
             }
         }
         .ignoresSafeArea()
+        .overlay(alignment: .bottom) {
+            if let expiry, Date().timeIntervalSince1970 - expirySeen > 12 * 3600 {
+                HStack(spacing: 12) {
+                    Text("This app stops opening on \(expiry.formatted(.dateTime.weekday(.wide).day().month(.wide).hour().minute())). Install it again from your Mac before then. The website keeps working.")
+                        .font(.footnote)
+                    Button("OK") { expirySeen = Date().timeIntervalSince1970 }.buttonStyle(.borderedProminent)
+                }
+                .padding(12)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .frame(maxWidth: 480)
+                .padding()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in expiry = expiringSoon() }
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }   // keep the phone awake while viewing
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
+}
+
+/// With a free Apple ID the app opens for 7 days after it was installed. The date is in the signing file inside
+/// the app. Gives that date when 3 days or less are left, otherwise nothing.
+private func expiringSoon() -> Date? {
+    guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+          let data = try? Data(contentsOf: url),
+          let start = data.range(of: Data("<?xml".utf8)),
+          let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex),
+          let plist = try? PropertyListSerialization.propertyList(from: data.subdata(in: start.lowerBound..<end.upperBound), format: nil) as? [String: Any],
+          let date = plist["ExpirationDate"] as? Date else { return nil }
+    return date.timeIntervalSinceNow < 3 * 24 * 3600 ? date : nil
 }
 
 /// iOS puts a bar with arrows and a tick above the keyboard for web pages. It only wastes space here,

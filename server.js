@@ -1015,6 +1015,7 @@ server.on('upgrade', (req, socket, head) => {
 // and shows up in its device list. Viewers on the hub are then served through that one connection.
 let hubWs = null;
 let hubViewers = 0;
+let hubLogin = ''; // changes when the hub's password changes
 let hubHostName = ''; // shown to direct viewers as the way back to the device list
 try { hubHostName = new URL(cfg.hub.url).host; } catch { /* no hub set */ }
 function hubConnect() {
@@ -1036,6 +1037,14 @@ function hubConnect() {
     let m; try { m = JSON.parse(data.toString()); } catch { return; }
     if (!m || typeof m !== 'object') return;
     if (m.t !== 'hub') return onMessage(m, null); // input from a viewer
+    if (typeof m.login === 'string' && m.login !== hubLogin) {
+      if (hubLogin) { // the hub got a new password: logins on this computer's own address end too
+        console.log('The hub login was changed: everyone has to log in again.');
+        sessions.clear();
+        for (const v of wss.clients) v.close();
+      }
+      hubLogin = m.login;
+    }
     const before = hubViewers;
     hubViewers = Math.max(0, Number(m.viewers) || 0);
     if (hubViewers === 0) { hubVideo = null; hubSound = false; stopMic(null); }

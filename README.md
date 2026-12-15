@@ -144,7 +144,7 @@ Point your proxy at `127.0.0.1:8795` and add the device key to the computer's `c
 1. Put your Apple team ID in `ios/team.local` (one line; this file is not in git).
 2. Plug in the iPhone and run `./ios/install-to-iphone.sh`.
 
-With a free Apple ID the app works for 7 days; run the script again to renew. Change the default hub address in `ios/RemoteDesk/RemoteDeskApp.swift`.
+With a free Apple ID the app works for 7 days; run the script again to renew. The app shows a reminder when 3 days or less are left. Change the default hub address in `ios/RemoteDesk/RemoteDeskApp.swift`.
 
 ### Android app
 

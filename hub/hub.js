@@ -80,7 +80,7 @@ if (cmd === 'init' || cmd === 'reset-login') {
     'Authenticator link: otpauth://totp/Remote%20Desk?secret=' + totpSecret + '&issuer=Remote%20Desk',
     '',
   ].join('\n'), { mode: 0o600 });
-  console.log('Login created. Open first-login.txt to see it.');
+  console.log('Login created. Open first-login.txt to see it.' + (reset ? ' Old logins stop working within half a minute.' : ''));
   process.exit(0);
 }
 if (cmd === 'set-password') {
@@ -103,7 +103,7 @@ if (cmd === 'set-password') {
   c.passwordHash = crypto.scryptSync(p1, c.salt, 32).toString('hex');
   writeConfig(c);
   fs.rmSync(SESSIONS, { force: true }); // everyone has to log in again
-  console.log('Password changed. Restart the hub so old logins stop working.');
+  console.log('Password changed. Old logins stop working within half a minute.');
   process.exit(0);
 }
 if (cmd === 'add-device') {
@@ -137,7 +137,23 @@ function cookieToken(req) {
   const m = /(?:^|;\s*)rdh=([A-Za-z0-9_-]+)/.exec(req.headers.cookie || '');
   return m ? m[1] : null;
 }
+// A new password or authenticator key (set-password, reset-login) ends every login at once, without a restart:
+// the saved logins are dropped, open viewers are closed, and the computers are told to end their own logins.
+const credsTag = (c) => sha('login:' + c.passwordHash + c.totpSecret).toString('hex').slice(0, 16);
+let creds = null;
+function checkCreds() {
+  let tag;
+  try { tag = credsTag(readConfig()); } catch { return; } // being written right now: the next check sees it
+  if (creds === null || creds === tag) { creds = tag; return; }
+  creds = tag;
+  sessions = {};
+  saveSessions();
+  console.log('The login was changed: everyone has to log in again.');
+  for (const ws of wssView.clients) ws.close();
+  for (const id of hosts.keys()) tellHost(id);
+}
 function authed(req) {
+  checkCreds();
   const t = cookieToken(req);
   if (!t) return false;
   const exp = sessions[sha(t).toString('hex')];
@@ -164,7 +180,8 @@ const SECURITY = {
   'Referrer-Policy': 'no-referrer',
   'Strict-Transport-Security': 'max-age=31536000',
   // connect-src allows *.ts.net so the device list can check whether a computer's direct (Tailscale) address is reachable.
-  'Content-Security-Policy': "default-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' wss: ws: https://*.ts.net; frame-ancestors 'none'",
+  // script-src allows blob: for the microphone's sound thread code, which the page makes itself.
+  'Content-Security-Policy': "default-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' blob:; img-src 'self' blob: data:; connect-src 'self' wss: ws: https://*.ts.net; frame-ancestors 'none'",
 };
 function json(res, code, obj, headers = {}) {
   res.writeHead(code, { 'Content-Type': 'application/json', ...SECURITY, ...headers });
@@ -225,6 +242,7 @@ const server = http.createServer(async (req, res) => {
     let body;
     try { body = JSON.parse(await readBody(req)); } catch { return json(res, 400, { error: 'Bad request' }); }
     if (blocked(ip)) return json(res, 429, { error: 'Too many tries. Wait 15 minutes.' }); // again: tries sent together all passed the first check
+    checkCreds();
     const c = readConfig();
     const given = crypto.scryptSync(String((body && body.password) || ''), c.salt, 32);
     const passOk = crypto.timingSafeEqual(given, Buffer.from(c.passwordHash, 'hex'));
@@ -273,7 +291,7 @@ function toViewers(id, data, binary) {
 }
 function tellHost(id) {
   const h = hosts.get(id);
-  if (h && h.ws.readyState === 1) h.ws.send(JSON.stringify({ t: 'hub', viewers: viewerSet(id).size }));
+  if (h && h.ws.readyState === 1) h.ws.send(JSON.stringify({ t: 'hub', viewers: viewerSet(id).size, login: creds }));
 }
 
 // What a computer may send on to its viewers besides the picture: the speed check, clipboard text, file transfer.
@@ -290,6 +308,7 @@ function attachHost(id, ws) {
   for (const v of viewerSet(id)) {
     if (v.lastCaps) ws.send(v.lastCaps);
     if (v.lastCursor) ws.send(v.lastCursor);
+    if (v.micOn && v.lastMic) ws.send(v.lastMic);
   }
   tellSound(id);
   ws.on('message', (data, isBinary) => {
@@ -346,6 +365,7 @@ function attachViewer(id, ws) {
       if (m.on === true) for (const v of viewerSet(id)) v.micOn = v === ws;
       else if (!ws.micOn) return;
       else ws.micOn = false;
+      ws.lastMic = text;
     }
     const host = hosts.get(id);
     if (host && host.ws.readyState === 1) host.ws.send(text);
@@ -386,6 +406,7 @@ server.on('upgrade', (req, socket, head) => {
 
 // Drop dead connections and keep live ones open through the proxy.
 setInterval(() => {
+  checkCreds();
   for (const wss of [wssHost, wssView]) {
     for (const ws of wss.clients) {
       if (!ws.isAlive) { ws.terminate(); continue; }
@@ -396,5 +417,6 @@ setInterval(() => {
 }, 25000);
 
 if (!fs.existsSync(CONFIG)) { console.error('Not set up yet. Run: node hub.js init'); process.exit(1); }
+checkCreds(); // remembers the login in use now
 const port = Number(process.env.PORT) || readConfig().port || 8795;
 server.listen(port, '127.0.0.1', () => console.log('Remote Desk hub is running on 127.0.0.1:' + port));

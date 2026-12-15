@@ -25,15 +25,19 @@
   #loginError { color: #ff7b72; min-height: 20px; font-size: 13px; }
 
   #viewer { height: 100%; display: flex; flex-direction: column; }
-  /* Full screen on phones and tablets: the bars go away and a small handle brings them back. */
+  /* Full screen on phones and tablets (how it opens there): the bars go away and one small handle holds the main buttons. */
   #viewer.bare #bar { display: none !important; }
   #viewer:not(.typing) #keys { display: none !important; } /* the key row shows only together with the on-screen keyboard */
   #bareBox { display: none; position: absolute; top: max(4px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 4;
-    gap: 6px; opacity: 0.6; }
-  #bareBox button { padding: 2px 16px; border-radius: 0 0 10px 10px; font-size: 12px; }
+    flex-direction: column; align-items: center; gap: 6px; opacity: 0.6; }
+  #bareBox button { padding: 2px 16px; border-radius: 10px; font-size: 12px; white-space: nowrap;
+    background: var(--panel); border: 1px solid var(--line); color: var(--text); }
   #viewer.bare #bareBox { display: flex; }
+  #bareRow { display: flex; gap: 6px; }
+  #bareRow[hidden] { display: none; }
+  #bareBox.open { opacity: 1; }
   #bareBox button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-  @media (pointer: coarse) { #bareBox button { padding: 7px 16px; font-size: 13px; } } /* big enough for a finger */
+  @media (pointer: coarse) { #bareBox button { padding: 7px 16px; font-size: 13px; } #bareRow button { padding: 9px 11px; } } /* big enough for a finger */
   #bar { display: flex; align-items: center; gap: 8px; background: var(--panel);
     padding: max(6px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
     border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -137,7 +141,7 @@
       <select id="screenPick" title="Screen"></select>
       <button id="rcBtn" type="button" title="Next tap is a right click">Right click</button>
       <button id="pasteBtn" type="button" title="Paste this device's clipboard text on the computer">Paste</button>
-      <button id="copyBtn" type="button" title="Copy what is selected on the computer and bring the text here">Copy</button>
+      <button id="copyBtn" type="button" title="Copy what is selected on the computer to this device">Copy</button>
       <button id="filesBtn" type="button" title="Get files from the computer or send files to it">Files</button>
       <button id="appsBtn" type="button" title="Switch to a running app or open another one">Apps</button>
       <button id="soundBtn" type="button" title="Hear what the computer plays, on this device">Sound</button>
@@ -172,10 +176,14 @@
     <svg id="cursor" width="16" height="22" viewBox="0 0 16 22" aria-hidden="true"><path d="M1 1v17l4.5-4 3 7 2.6-1.1-3-6.9H14z" fill="#4c8dff" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg>
     <canvas id="loupe" aria-hidden="true"></canvas>
     <div id="bareBox">
-      <button id="bareBtn" type="button" title="Show the toolbar again">Menu</button>
-      <button id="bareKb" type="button" title="Open the keyboard">Keyboard</button>
-      <button id="bareApps" type="button" title="Switch to a running app or open another one">Apps</button>
-      <button id="bareMic" type="button" title="Use this device's microphone on the computer">Mic</button>
+      <button id="bareBtn" type="button" title="Show the buttons. Blue means the microphone is on.">&bull;&bull;&bull;</button>
+      <div id="bareRow" hidden>
+        <button id="bareMic" type="button" title="Use this device's microphone on the computer">Mic</button>
+        <button id="bareKb" type="button" title="Open the keyboard">Keyboard</button>
+        <button id="bareCopy" type="button" title="Copy what is selected on the computer to this device">Copy</button>
+        <button id="bareApps" type="button" title="Switch to a running app or open another one">Apps</button>
+        <button id="bareMenu" type="button" title="Show the toolbar again">Menu</button>
+      </div>
     </div>
     <div id="notice" hidden></div>
     <div id="lost" hidden>Connection lost. Reconnecting...</div>
@@ -232,10 +240,12 @@ async function boot() {
   if (r.ok) showViewer(); else showLogin();
 }
 function showLogin() {
+  setMic(false); // nothing keeps listening or playing after a log out
+  if (soundOn) setSound(false);
   if (HUB_DEVICE) { location.href = '/'; return; } // the hub has its own login page
   $('viewer').hidden = true; $('login').hidden = false; $('password').focus();
 }
-function showViewer() { $('login').hidden = true; $('viewer').hidden = false; connect(); canvas.focus(); }
+function showViewer() { $('login').hidden = true; $('viewer').hidden = false; if (COARSE) setBare(true); connect(); canvas.focus(); }
 
 $('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -252,7 +262,7 @@ let backUrl = HUB_DEVICE ? '/' : null;
 $('backBtn').hidden = !backUrl;
 $('backBtn').addEventListener('click', () => { if (backUrl) location.href = backUrl; });
 $('outBtn').addEventListener('click', async () => {
-  await fetch('/logout', { method: 'POST' });
+  try { await fetch('/logout', { method: 'POST' }); } catch { return soundNote('Could not log out: no connection. Try again.'); }
   clearTimeout(retryTimer);
   dropSocket();
   $('lost').hidden = true;
@@ -971,9 +981,14 @@ kb.addEventListener('blur', () => { clearMods(); kbShown(false); }); // a Cmd or
 
 function setBare(on) { // hides the bars so the picture gets the whole screen
   $('viewer').classList.toggle('bare', on);
+  bareOpen(false);
   applyView();
 }
-$('bareBtn').addEventListener('click', () => setBare(false));
+function bareOpen(on) { $('bareRow').hidden = !on; $('bareBox').classList.toggle('open', on); }
+$('bareBtn').addEventListener('click', () => bareOpen($('bareRow').hidden));
+$('bareRow').addEventListener('click', (e) => { if (e.target.closest('button')) bareOpen(false); }); // a button was picked
+document.addEventListener('pointerdown', (e) => { if (!$('bareBox').contains(e.target)) bareOpen(false); }, true);
+$('bareMenu').addEventListener('click', () => setBare(false));
 kbToggle($('bareKb'));
 $('fsBtn').addEventListener('click', () => {
   if (COARSE || !document.fullscreenEnabled) return setBare(true); // phones, tablets and the apps
@@ -1040,7 +1055,8 @@ $('soundBtn').addEventListener('click', () => setSound(!soundOn));
 // ---------- this device's microphone, to the computer ----------
 // The voice goes up as plain 16-bit mono samples, about 23 times a second.
 let micOn = false, micStream = null, micCtx = null, micRate = 0;
-const MIC_BTNS = [$('micBtn'), $('bareMic')]; // in the toolbar, and as a small handle in full screen
+const MIC_BTNS = [$('micBtn'), $('bareMic')]; // in the toolbar, and under the handle in full screen
+const MIC_LIGHTS = [...MIC_BTNS, $('bareBtn')]; // the closed handle shows the microphone too
 let micParts = null; // the sound nodes are kept here: Safari silences a microphone node that nothing refers to
 let micBusy = false, micHeard = 0, micFixed = 0;
 async function setMic(on) {
@@ -1062,15 +1078,66 @@ async function micCheck() {
   await setMic(false);
   await setMic(true);
 }
+// The samples are collected on the browser's own sound thread, so a busy page (drawing the picture) does not
+// cut words. It turns the microphone's samples into 16-bit pieces of 1024 and passes them to the page.
+const MIC_WORKLET = `registerProcessor('rd-mic', class extends AudioWorkletProcessor {
+  constructor() { super(); this.step = sampleRate >= 44100 ? 2 : 1; this.out = new Int16Array(1024); this.n = 0; this.sum = 0; this.k = 0; this.peak = 0; }
+  process(inputs) {
+    const f = inputs[0][0];
+    if (!f) return true;
+    for (let i = 0; i < f.length; i++) {
+      this.sum += f[i];
+      if (++this.k < this.step) continue;
+      const v = this.sum / this.step;
+      this.sum = this.k = 0;
+      this.peak = Math.max(this.peak, Math.abs(v));
+      this.out[this.n++] = Math.max(-1, Math.min(1, v)) * 32767;
+      if (this.n < 1024) continue;
+      this.port.postMessage({ data: this.out.buffer, peak: this.peak, at: currentTime }, [this.out.buffer]);
+      this.out = new Int16Array(1024); this.n = 0; this.peak = 0;
+    }
+    return true;
+  }
+});`;
+function micPiece(data, peak) {
+  micHeard = performance.now();
+  for (const b of MIC_LIGHTS) b.style.boxShadow = peak > 0.02 ? '0 0 0 3px #3fb950' : ''; // a green ring while it hears you
+  if (!micOn || !ws || ws.readyState !== 1 || ws.bufferedAmount > 128 * 1024) return; // late speech is dropped
+  ws.send(data);
+}
+/** The node that hands over the samples: the sound thread one, or the older kind where that is missing. */
+async function micNode(ac, step) {
+  if (ac.audioWorklet) {
+    const url = URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' }));
+    try {
+      await ac.audioWorklet.addModule(url);
+      const node = new AudioWorkletNode(ac, 'rd-mic', { channelCount: 1, channelCountMode: 'explicit' });
+      node.port.onmessage = (e) => { if (ac === micCtx && ac.currentTime - e.data.at < 1) micPiece(e.data.data, e.data.peak); };
+      return node;
+    } catch { /* use the older kind */ } finally { URL.revokeObjectURL(url); }
+  }
+  const node = ac.createScriptProcessor(2048, 1, 1);
+  node.onaudioprocess = (e) => {
+    const f = e.inputBuffer.getChannelData(0), out = new Int16Array(Math.floor(f.length / step));
+    let peak = 0;
+    for (let i = 0; i < out.length; i++) {
+      const v = step === 2 ? (f[2 * i] + f[2 * i + 1]) / 2 : f[i];
+      if (v > peak) peak = v; else if (-v > peak) peak = -v;
+      out[i] = Math.max(-1, Math.min(1, v)) * 32767;
+    }
+    micPiece(out.buffer, peak);
+  };
+  return node;
+}
 async function micSwitch(on) {
   if (!on) {
     if (micOn) send({ t: 'mic', on: false });
     micOn = false;
-    for (const b of MIC_BTNS) b.classList.remove('on');
+    for (const b of MIC_LIGHTS) b.classList.remove('on');
     if (micStream) for (const t of micStream.getTracks()) t.stop();
     if (micCtx) micCtx.close();
     micStream = micCtx = micParts = null;
-    for (const b of MIC_BTNS) b.style.boxShadow = '';
+    for (const b of MIC_LIGHTS) b.style.boxShadow = '';
     if (navigator.audioSession) navigator.audioSession.type = 'playback';
     return;
   }
@@ -1087,20 +1154,8 @@ async function micSwitch(on) {
   micCtx.resume();
   const step = micCtx.sampleRate >= 44100 ? 2 : 1; // send every second sample (averaged): about 24 kHz, plenty for a voice
   micRate = Math.round(micCtx.sampleRate / step);
-  const node = micCtx.createScriptProcessor(2048, 1, 1);
-  node.onaudioprocess = (e) => {
-    micHeard = performance.now();
-    const f = e.inputBuffer.getChannelData(0), out = new Int16Array(Math.floor(f.length / step));
-    let peak = 0;
-    for (let i = 0; i < out.length; i++) {
-      const v = step === 2 ? (f[2 * i] + f[2 * i + 1]) / 2 : f[i];
-      if (v > peak) peak = v; else if (-v > peak) peak = -v;
-      out[i] = Math.max(-1, Math.min(1, v)) * 32767;
-    }
-    for (const b of MIC_BTNS) b.style.boxShadow = peak > 0.02 ? '0 0 0 3px #3fb950' : ''; // a green ring while it hears you
-    if (!micOn || !ws || ws.readyState !== 1 || ws.bufferedAmount > 128 * 1024) return; // late speech is dropped
-    ws.send(out.buffer);
-  };
+  const node = await micNode(micCtx, step);
+  if ($('viewer').hidden) return micSwitch(false); // logged out while the microphone was starting
   const quiet = micCtx.createGain(); // the node must lead somewhere to run, but nothing should be heard here
   quiet.gain.value = 0;
   const src = micCtx.createMediaStreamSource(micStream);
@@ -1108,7 +1163,7 @@ async function micSwitch(on) {
   micParts = [src, node, quiet];
   micHeard = performance.now();
   micOn = true;
-  for (const b of MIC_BTNS) b.classList.add('on');
+  for (const b of MIC_LIGHTS) b.classList.add('on');
   send({ t: 'mic', on: true, rate: micRate });
 }
 for (const b of MIC_BTNS) b.addEventListener('click', () => setMic(!micOn));
@@ -1149,7 +1204,37 @@ $('pasteBtn').addEventListener('click', async () => {
   if (text === null) text = prompt('Text to paste on the computer:'); // browsers without clipboard access
   if (text) send({ t: 'paste', s: text });
 });
-$('copyBtn').addEventListener('click', () => send({ t: 'copy' })); // the text comes back as a "clip" message
+// Copy: the computer copies its selection and sends the text back as a "clip" message. It goes straight onto this
+// device's clipboard. Only where the browser refuses that, the text is shown in a panel with its own button.
+let clipAsk = null; // set while this device waits for the text
+function askClip() {
+  if (clipAsk) clipAsk(null);
+  return new Promise((resolve) => {
+    const done = (text) => { clearTimeout(timer); if (clipAsk === done) clipAsk = null; resolve(text); };
+    const timer = setTimeout(() => done(null), 5000);
+    clipAsk = done;
+    send({ t: 'copy' });
+  });
+}
+async function copyHere() {
+  const asked = askClip();
+  let put = null;
+  if (!NATIVE) {
+    // Safari allows this only during the tap itself, so the clipboard is given a promise of the text.
+    const blob = asked.then((s) => { if (!s) throw new Error('no text'); return new Blob([s], { type: 'text/plain' }); });
+    blob.catch(() => {});
+    try { put = navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]).then(() => true, () => false); } catch { /* not supported */ }
+  }
+  const text = await asked;
+  if (text === null) return soundNote('The computer did not answer. Try Copy again.');
+  if (!text) return soundNote('Nothing came back. Select some text on the computer first.');
+  if (NATIVE) NATIVE.postMessage({ action: 'copy', text });
+  else if (!(await put)) return showClip(text);
+  const line = text.trim().replace(/\s+/g, ' ');
+  soundNote('Copied: ' + (line.length > 60 ? line.slice(0, 60) + '...' : line));
+}
+$('copyBtn').addEventListener('click', copyHere);
+$('bareCopy').addEventListener('click', copyHere);
 $('clipClose').addEventListener('click', () => { $('clipPanel').hidden = true; });
 $('clipCopy').addEventListener('click', async () => {
   if (NATIVE) NATIVE.postMessage({ action: 'copy', text: $('clipText').value });
@@ -1161,7 +1246,7 @@ $('clipCopy').addEventListener('click', async () => {
 });
 function showClip(text) {
   $('clipText').value = text;
-  $('clipNote').textContent = text ? '' : 'Nothing came back. Select some text on the computer first.';
+  $('clipNote').textContent = '';
   $('filesPanel').hidden = true;
   $('clipPanel').hidden = false;
 }
@@ -1298,7 +1383,7 @@ window.onHostExtra = (m) => {
   if (m.t === 'sound') { if (m.error && soundOn) { setSound(false); soundNote(m.error); } return; }
   if (m.t === 'mic') { if (m.error && micOn) { setMic(false); soundNote(m.error); } return; }
   if (m.t === 'apps') { apps = m.list || []; return showApps(); }
-  if (m.t === 'clip') return showClip(m.s || '');
+  if (m.t === 'clip') { if (clipAsk) clipAsk(m.s || ''); return; } // not asked here: another device's Copy
   if (m.t === 'ls') return showFolder(m);
   if (m.t === 'put-ack') { if (ackWaiter && ackWaiter.id === m.id) { const w = ackWaiter; ackWaiter = null; w.resolve(); } return; }
   if (m.t === 'put-done') { fileNote('Saved on the computer: ' + m.path); return send({ t: 'ls', path: filesDir }); }

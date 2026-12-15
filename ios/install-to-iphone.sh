@@ -10,7 +10,18 @@ if [ -z "$DEVICE" ]; then echo "No ${1:-iPhone or iPad} found. Plug it in with U
 TEAM=$(cat team.local 2>/dev/null | tr -d '[:space:]' || true)
 if [ -z "$TEAM" ]; then echo "Put your Apple team ID in ios/team.local first."; exit 1; fi
 BUILD=$(mktemp -d)
-trap 'rm -rf "$BUILD"' EXIT
+# Xcode keeps using the signing file it already has, and the 7 days count from the day that file was made. So this
+# app's own file is put aside first and Xcode gets a new one. If the build fails, the old file comes back.
+PROFILES="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+mkdir -p "$BUILD/old"
+for f in "$PROFILES"/*.mobileprovision; do
+  if [ -f "$f" ] && grep -a -q 'com\.remotedesk\.viewer' "$f"; then mv "$f" "$BUILD/old/"; fi
+done
+finish() {
+  if [ ! -d "${APP:-}" ]; then mv "$BUILD/old/"* "$PROFILES/" 2>/dev/null || true; fi
+  rm -rf "$BUILD"
+}
+trap finish EXIT
 echo "Building..."
 xcodebuild -project RemoteDesk.xcodeproj -scheme RemoteDesk -configuration Debug -destination "id=$DEVICE" \
   -derivedDataPath "$BUILD" -allowProvisioningUpdates DEVELOPMENT_TEAM="$TEAM" build 2>&1 | grep -E " error|BUILD (SUCCEEDED|FAILED)" || true
@@ -18,4 +29,5 @@ APP="$BUILD/Build/Products/Debug-iphoneos/RemoteDesk.app"
 [ -d "$APP" ] || { echo "Build failed."; exit 1; }
 echo "Installing on the device..."
 xcrun devicectl device install app --device "$DEVICE" "$APP" 2>&1 | grep -i -E "App installed|error" || true
-echo "Done. Remote Desk is good for another 7 days."
+UNTIL=$(security cms -D -i "$APP/embedded.mobileprovision" 2>/dev/null | plutil -extract ExpirationDate raw -o - - 2>/dev/null || true)
+echo "Done. Remote Desk opens until ${UNTIL:-7 days from now} (UTC)."

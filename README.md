@@ -108,7 +108,7 @@ npm install
 npm start
 ```
 
-Open `http://localhost:8790`. On first run the host writes a `config.json` with a random password. See `config.example.json` for all settings.
+Open `http://localhost:8790`. The host listens on this computer only; the hub and the Tailscale link reach it from there. To open it to your local network as well (plain http, so only on a network you trust), set `"lan": true` in `config.json`. On first run the host writes a `config.json` with a random password. See `config.example.json` for all settings.
 
 macOS asks for two permissions (System Settings > Privacy & Security): **Screen Recording** and **Accessibility**. Restart the host after allowing them.
 

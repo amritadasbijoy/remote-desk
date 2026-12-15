@@ -256,7 +256,8 @@ function statusMsg() {
 function broadcastJson(obj) {
   const s = JSON.stringify(obj);
   for (const c of wss.clients) if (c.readyState === 1) c.send(s);
-  if (hubWs && hubWs.readyState === 1) hubWs.send(s);
+  // Nobody is watching through the hub (a direct link only): the clipboard, file lists and file pieces stay off it.
+  if (hubWs && hubWs.readyState === 1 && (hubViewers > 0 || obj.t === 'status')) hubWs.send(s);
 }
 function sendJpeg(c, msg) {
   // Skip slow viewers instead of queueing old pictures.
@@ -586,9 +587,22 @@ function startStream() {
       errText.trim();
     console.log(streamError);
     broadcastJson(statusMsg());
+    // A capture that was working and stopped (a monitor plugged in or out, a new resolution) is started again.
+    // Three stops within a minute: give up, so a capture that cannot run does not loop.
+    const now = Date.now();
+    captureStops = captureStops.filter((t) => now - t < 60000);
+    if (!gotFrame || captureStops.length >= 3) return;
+    captureStops.push(now);
+    input('info'); // the list of screens may have changed
+    setTimeout(() => {
+      if (ff || viewerCount() === 0) return;
+      if (screen >= (helperInfo.screens.length || 1)) screen = 0;
+      startStream();
+    }, 1500);
   });
   broadcastJson(statusMsg());
 }
+let captureStops = []; // when the capture last stopped by itself
 function stopStream() {
   if (!ff) return;
   const proc = ff;
@@ -1037,7 +1051,9 @@ function shutdown() { if (ff) ff.kill('SIGKILL'); if (helper) helper.kill(); pro
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-server.listen(cfg.port, '0.0.0.0', () => {
+// Only this computer can reach the host: the hub and the Tailscale link both come in through 127.0.0.1.
+// "lan": true in config.json opens it to the local network again (plain http, so only on a network you trust).
+server.listen(cfg.port, cfg.lan === true ? '0.0.0.0' : '127.0.0.1', () => {
   console.log(`Remote Desk is running: http://localhost:${cfg.port}`);
   hubConnect();
 });

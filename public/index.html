@@ -86,6 +86,8 @@
   #loupe.right { left: auto; right: 10px; }
   @keyframes pulse { from { transform: scale(0.3); opacity: 1; } to { transform: scale(1.4); opacity: 0; } }
   #screen { max-width: 100%; max-height: 100%; touch-action: none; cursor: default; display: block; outline: none; transform-origin: 0 0; }
+  #lost { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 4; pointer-events: none;
+    background: rgba(0, 0, 0, 0.82); border: 1px solid #6b4d1c; color: #ffd08a; padding: 12px 18px; border-radius: 10px; font-size: 15px; }
   #notice { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); max-width: 90%;
     background: #3a2a12; border: 1px solid #6b4d1c; color: #ffd08a; padding: 8px 12px; border-radius: 8px; font-size: 13px; }
   .panel { position: fixed; left: 50%; top: max(70px, env(safe-area-inset-top)); transform: translateX(-50%); z-index: 5;
@@ -176,6 +178,7 @@
       <button id="bareMic" type="button" title="Use this device's microphone on the computer">Mic</button>
     </div>
     <div id="notice" hidden></div>
+    <div id="lost" hidden>Connection lost. Reconnecting...</div>
     <textarea id="kb" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
   </div>
   <div id="clipPanel" class="panel" hidden>
@@ -250,7 +253,9 @@ $('backBtn').hidden = !backUrl;
 $('backBtn').addEventListener('click', () => { if (backUrl) location.href = backUrl; });
 $('outBtn').addEventListener('click', async () => {
   await fetch('/logout', { method: 'POST' });
-  if (ws) { ws.onclose = null; ws.close(); }
+  clearTimeout(retryTimer);
+  dropSocket();
+  $('lost').hidden = true;
   showLogin();
 });
 
@@ -347,12 +352,36 @@ function drawVideo(frame) {
   drawLoupe();
 }
 
+let lastHeard = 0, connectAt = 0, retryTimer = null, retries = 0, hostDown = false;
+function dropSocket() { // lets go of the current connection without its close handler running
+  if (!ws) return;
+  ws.onopen = ws.onmessage = ws.onclose = null;
+  try { ws.close(); } catch { /* already closed */ }
+}
+/** The connection is gone (closed, or silent for too long): say so on the picture and try again. */
+async function lost() {
+  dropSocket();
+  netDelay = null;
+  setState('Disconnected. Retrying...');
+  $('lost').hidden = $('viewer').hidden;
+  const r = await Promise.race([fetch('/session').catch(() => null), new Promise((done) => setTimeout(done, 4000))]);
+  if (r && r.status === 401) { $('lost').hidden = true; showLogin(); return; }
+  clearTimeout(retryTimer);
+  // The computer answered: connect at once, the first time. No answer, or it keeps failing: wait a little.
+  retryTimer = setTimeout(() => { if (!$('viewer').hidden) connect(); }, r && retries++ === 0 ? 300 : 2000);
+}
 function connect() {
+  clearTimeout(retryTimer);
+  dropSocket();
   setState('Connecting...');
-  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + (HUB_DEVICE ? '/ws/' + HUB_DEVICE : '/ws'));
+  connectAt = performance.now();
+  const sock = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + (HUB_DEVICE ? '/ws/' + HUB_DEVICE : '/ws'));
   ws.binaryType = 'arraybuffer';
   ws.onopen = () => {
     setState('Connected', true);
+    $('lost').hidden = true;
+    retries = 0;
+    lastHeard = performance.now();
     resetVideo();
     send({ t: 'caps', h264: CAN_VIDEO && !videoOff, why: videoWhy, px: Math.round(Math.max(screen.width, screen.height) * (window.devicePixelRatio || 1)) }); // can this page decode video?
     send({ t: 'cursor', on: !mouseMode && !COARSE }); // the computer's pointer is in the picture only for a desktop mouse
@@ -362,6 +391,7 @@ function connect() {
     wantScreen = saved === null ? null : Number(saved);
   };
   ws.onmessage = (e) => {
+    lastHeard = performance.now();
     if (typeof e.data === 'string') {
       const m = JSON.parse(e.data);
       if (m.t === 'ping') send({ t: 'pong', id: m.id }); // lets the computer measure the connection
@@ -376,25 +406,27 @@ function connect() {
     else if (bytes[0] === 1) drawJpeg(bytes.subarray(1));
     else if (bytes[0] === 2 || bytes[0] === 3) feedVideo(bytes.subarray(1), bytes[0] === 2);
   };
-  ws.onclose = async () => {
-    setState('Disconnected. Retrying...');
-    const r = await fetch('/session').catch(() => null);
-    if (r && r.status === 401) { showLogin(); return; }
-    setTimeout(() => { if (!$('viewer').hidden) connect(); }, 2000);
-  };
+  ws.onclose = () => { if (ws === sock) lost(); };
 }
 function onExtra(m) { if (window.onHostExtra) window.onHostExtra(m); } // clipboard and file messages, handled further down
 // The toolbar shows the picture level and the network round trip to the computer, e.g. "HD video · 45 ms".
 let quality = '', netDelay = null, echoId = '', echoSent = 0;
 function showQuality() { $('qual').textContent = quality + (netDelay === null ? '' : ' · ' + netDelay + ' ms'); }
 setInterval(() => {
-  if (!ws || ws.readyState !== 1) { netDelay = null; return; }
+  if ($('viewer').hidden || !ws) return;
+  // A connection can die without the browser noticing (Wi-Fi to mobile data, a sleeping phone). The computer
+  // answers every echo, so 6 seconds of silence means it is gone. The same goes for a connect that never finishes.
+  if (ws.readyState === 1 ? !hostDown && performance.now() - lastHeard > 6000 : ws.readyState === 0 && performance.now() - connectAt > 8000) return void lost();
+  if (ws.readyState !== 1) { netDelay = null; return; }
+  micCheck();
+  if (soundOn && actx && actx.state !== 'running' && !document.hidden) actx.resume().catch(() => {});
   echoId = Math.random().toString(36).slice(2, 10);
   echoSent = performance.now();
   send({ t: 'echo', n: echoId });
 }, 2000);
 function onStatus(m) {
   if (m.t !== 'status') return;
+  hostDown = !m.sw && !!m.error; // the hub saying the computer is offline: silence is expected then
   remoteW = m.sw || 0;
   const pick = $('screenPick');
   if (pick.options.length !== m.screens) {
@@ -413,6 +445,7 @@ function onStatus(m) {
   const notes = [];
   if (m.error) notes.push(m.error);
   if (!m.control) notes.push('View only: mouse and keyboard control is off on the computer.');
+  if (!notes.length && performance.now() < noteUntil) return; // a short note (sound, microphone) is still showing
   $('notice').textContent = notes.join(' ');
   $('notice').hidden = notes.length === 0;
 }
@@ -954,7 +987,9 @@ $('fsBtn').addEventListener('click', () => {
 // The computer sends Opus packets of 20 ms. They are decoded here and played one after another, a little behind
 // (about 80 ms) so that small network hiccups are not heard.
 let soundOn = false, actx = null, adec = null, soundAt = 0, soundTs = 0;
+let noteUntil = 0;
 function soundNote(text) {
+  noteUntil = performance.now() + 6000;
   const n = $('notice');
   n.textContent = text; n.hidden = false;
   setTimeout(() => { if (n.textContent === text) n.hidden = true; }, 6000);
@@ -1003,7 +1038,27 @@ $('soundBtn').addEventListener('click', () => setSound(!soundOn));
 let micOn = false, micStream = null, micCtx = null, micRate = 0;
 const MIC_BTNS = [$('micBtn'), $('bareMic')]; // in the toolbar, and as a small handle in full screen
 let micParts = null; // the sound nodes are kept here: Safari silences a microphone node that nothing refers to
+let micBusy = false, micHeard = 0, micFixed = 0;
 async function setMic(on) {
+  if (micBusy) return; // a second tap while iOS is still asking for permission would start two microphones
+  micBusy = true;
+  try { await micSwitch(on); } finally { micBusy = false; }
+}
+/** A microphone that looks on but delivers nothing (after a phone call, or the app was in the background) is
+ *  started again once. If that does not help, it is turned off, so the button never lies. */
+async function micCheck() {
+  if (!micOn || micBusy || document.hidden) return;
+  const track = micStream && micStream.getAudioTracks()[0];
+  if (track && track.readyState === 'live' && performance.now() - micHeard < 3000) return;
+  if (performance.now() - micFixed < 15000) {
+    await setMic(false);
+    return soundNote('The microphone stopped. Tap Mic to turn it on again.');
+  }
+  micFixed = performance.now();
+  await setMic(false);
+  await setMic(true);
+}
+async function micSwitch(on) {
   if (!on) {
     if (micOn) send({ t: 'mic', on: false });
     micOn = false;
@@ -1030,6 +1085,7 @@ async function setMic(on) {
   micRate = Math.round(micCtx.sampleRate / step);
   const node = micCtx.createScriptProcessor(2048, 1, 1);
   node.onaudioprocess = (e) => {
+    micHeard = performance.now();
     const f = e.inputBuffer.getChannelData(0), out = new Int16Array(Math.floor(f.length / step));
     let peak = 0;
     for (let i = 0; i < out.length; i++) {
@@ -1046,11 +1102,22 @@ async function setMic(on) {
   const src = micCtx.createMediaStreamSource(micStream);
   src.connect(node); node.connect(quiet); quiet.connect(micCtx.destination);
   micParts = [src, node, quiet];
+  micHeard = performance.now();
   micOn = true;
   for (const b of MIC_BTNS) b.classList.add('on');
   send({ t: 'mic', on: true, rate: micRate });
 }
 for (const b of MIC_BTNS) b.addEventListener('click', () => setMic(!micOn));
+
+// Coming back to the app: check the connection at once, and wake the sound and the microphone.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || $('viewer').hidden) return;
+  if (!ws || ws.readyState > 1) connect();
+  else if (ws.readyState === 1) { lastHeard = Math.min(lastHeard, performance.now() - 3500); send({ t: 'echo', n: 'wake' }); } // 2.5 s to answer
+  if (soundOn && actx) { soundAt = 0; actx.resume().catch(() => {}); }
+  if (micOn && micCtx) { micHeard = performance.now(); micCtx.resume().catch(() => {}); } // 3 s to deliver again, else micCheck restarts it
+});
+window.addEventListener('pointerdown', () => { if (soundOn && actx && actx.state !== 'running') actx.resume().catch(() => {}); }, true);
 
 // ---------- More menu (phones) ----------
 $('lockBtn').addEventListener('click', () => send({ t: 'lock' }));

@@ -150,6 +150,8 @@ struct HostPage: UIViewRepresentable {
         init(onResult: @escaping (String?) -> Void) { self.onResult = onResult }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onResult(nil) }
+        /// iOS may stop the page while the app is in the background. Without this the screen stays black.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             onResult(error.localizedDescription)
         }

@@ -12,7 +12,7 @@ I built it so I can travel without my laptop and still do emergency client work 
 
 - **See the screen live** in H.264 video at up to 1920 wide and 30 frames a second, with JPEG as a fallback.
 - **Control mouse and keyboard.** On a phone the screen works like a trackpad: slide to move, tap to click, double tap, two-finger tap or a long press for right click, two-finger scroll, double tap and hold to drag. Slow slides move the pointer finely and a magnifier shows the exact spot. There is also a Touch mode that works like a phone screen: tap to click, swipe to scroll (it glides on), rest a finger to aim with a magnifier and let go to click exactly there, tap with two fingers for a right click, tap and then slide to drag.
-- **Type** with the phone keyboard, plus a key row with Esc, Tab, arrows, Del and sticky Cmd / Ctrl / Opt / Shift.
+- **Type** with the phone keyboard, plus a key row with Esc, Tab, arrows, Del and sticky Cmd / Ctrl / Opt / Shift (tap twice to keep one down).
 - **Apps list.** See what is running on the Mac and switch to it, or search everything installed and open it with one tap.
 - **Sound.** Tap Sound to hear what the Mac plays on your phone or iPad. The Mac keeps playing on its own speakers too. Needs macOS 13 or newer on the computer and iOS 26 (or a current Chrome, Edge or Safari) on the viewer.
 - **Mic.** Tap Mic to use your phone's or iPad's microphone on the Mac. Your voice is played into a virtual sound device there (BlackHole by default, `brew install blackhole-2ch`; another device can be named with `"micDevice"` in `config.json`). In Zoom, Meet and other apps on the Mac, pick that device as the microphone. While Mic is on, the Mac's sound input is switched to that device by itself, and switched back when you stop, so dictation and voice buttons on the Mac hear you with nothing to change by hand (`"micSwitchInput": false` in `config.json` turns this off). One viewer talks at a time.
@@ -137,6 +137,8 @@ Point your proxy at `127.0.0.1:8795` and add the device key to the computer's `c
 ```json
 "hub": { "url": "wss://your-hub.example.com/host", "key": "<device key>" }
 ```
+
+The proxy must set `X-Real-IP` to the visitor's address itself, replacing whatever the visitor sent. The hub counts wrong logins per address. In Caddy: `header_up X-Real-IP {remote_host}`.
 
 `HUB_SSH=user@host ./hub/deploy.sh` copies new hub code to `/opt/remote-desk-hub` and restarts the service. It never touches the login or the keys.
 

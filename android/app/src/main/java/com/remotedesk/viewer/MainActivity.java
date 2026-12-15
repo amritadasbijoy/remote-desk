@@ -62,12 +62,16 @@ public class MainActivity extends Activity {
         if (hostUrl(address) == null) showSetup(address); else connect(address);
     }
 
-    /** Turns what the user typed into a URL. "100.1.2.3:8790" becomes "http://100.1.2.3:8790". */
+    /** Turns what the user typed into a URL. A site name gets https; "100.1.2.3:8790" becomes "http://100.1.2.3:8790". */
     static String hostUrl(String text) {
         String s = text == null ? "" : text.trim();
         if (s.isEmpty()) return null;
         String low = s.toLowerCase();
-        if (!low.startsWith("http://") && !low.startsWith("https://")) s = "http://" + s;
+        if (!low.startsWith("http://") && !low.startsWith("https://")) {
+            String name = low.split("[:/]", 2)[0];
+            boolean local = s.startsWith("[") || !name.contains(".") || name.endsWith(".local") || name.matches("[0-9.]+");
+            s = (local ? "http://" : "https://") + s;
+        }
         String host = Uri.parse(s).getHost();
         return host == null || host.isEmpty() ? null : s;
     }

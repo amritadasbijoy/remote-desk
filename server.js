@@ -209,8 +209,8 @@ const AUD = Buffer.from([0, 0, 1, 9]); // start of every H.264 frame (access uni
 // Every binary message starts with one byte that says what follows.
 const F_JPEG = 1, F_KEY = 2, F_DELTA = 3, F_SOUND = 4;
 
-// Two ways to send the picture. Each has quality levels, worst to best, and all levels of a mode are
-// encoded at the same time, so switching level is instant and nothing restarts.
+// Two ways to send the picture. Each has quality levels, worst to best. One ffmpeg has a branch for every level, so
+// switching level needs no restart. For video only the branch in use runs; the others are paused and cost nothing.
 //   video: H.264. Sharp at low data use. Needs a viewer that can decode it. It is encoded by x264 tuned for
 //          zero delay: measured on this Mac, a change on screen leaves as a frame after about 60 ms. The Mac's
 //          hardware encoder took about 285 ms because it holds frames back (set "encoder": "hardware" in
@@ -276,7 +276,7 @@ function sendVideo(c, msg, isKey) {
   if (c.readyState !== 1) return;
   // Falling behind: skip ahead to the next keyframe. The full-sharpness level has far bigger frames, so it gets more room.
   if (c.bufferedAmount > (MODES[mode].levels[level].full ? 1200 : 128) * 1024) { c.needKey = true; return; }
-  if (c.needKey !== false && !isKey) return;                       // a viewer has to start on a keyframe
+  if (c.needKey !== false && !isKey) return askKeyframe();         // a viewer has to start on a keyframe
   c.needKey = false;
   c.send(msg, { binary: true });
 }
@@ -477,6 +477,38 @@ function ultraWidth() {
   return Math.min(3840, Math.max(1920, Math.ceil(w / 16) * 16));
 }
 
+// Commands to the running ffmpeg. Each video branch starts with two filters: "metadata@gN" is a gate (while it is
+// enabled it drops every frame), and "setpts@kN" moves the clock ahead. The encoder makes a keyframe when 2 seconds
+// passed since the last one, so a jump of the clock gets one at once.
+let video = null; // { proc, open: levels that run, jump: clock offset per level, current: the level being sent, keyAt }
+function tellVideo(line) { if (video && video.proc.stdin.writable) video.proc.stdin.write('c' + line + '\n'); }
+function keyframeNow(i) {
+  video.jump[i] += 61; // frames of the shared 30-a-second clock: just over 2 seconds
+  tellVideo(`setpts@k${i} -1 expr PTS+${video.jump[i]}`);
+}
+/** Runs the wanted level, and pauses the others once its first keyframe has taken over. */
+function checkLevels() {
+  if (!video || ff !== video.proc) return;
+  if (!video.open.has(level)) {
+    video.open.add(level);
+    keyframeNow(level);
+    tellVideo(`metadata@g${level} -1 enable 0`);
+    video.openedAt = Date.now();
+  } else if (video.current !== level && Date.now() - video.openedAt > 1500) { // it runs but no keyframe came: ask again
+    video.openedAt = Date.now();
+    tellVideo(`metadata@g${level} -1 enable 0`);
+    keyframeNow(level);
+  }
+  if (video.current !== level) return;
+  for (const i of [...video.open]) if (i !== level) { video.open.delete(i); tellVideo(`metadata@g${i} -1 enable 1`); }
+}
+/** A viewer needs a whole picture (it just joined, fell behind, or lost a frame). At most two a second. */
+function askKeyframe() {
+  if (!video || ff !== video.proc || video.current !== level || Date.now() - video.keyAt < 500) return;
+  video.keyAt = Date.now();
+  keyframeNow(level);
+}
+
 function startStream() {
   if (ff) return;
   if (dying.size > 0) { wantStart = true; return; } // start as soon as the old capture is gone
@@ -494,26 +526,30 @@ function startStream() {
   const outs = mode !== 'jpeg' ? MODES[mode].levels : JPEGS;
   const software = mode !== 'jpeg' && cfg.encoder !== 'hardware';
   // One shared 30-a-second step, then one branch per level. (Measured: a branch with its own frame rate adds delay.)
+  const gate = (i) => (mode !== 'jpeg' ? `metadata@g${i}=mode=select:key=rd:enable=${i === level ? 0 : 1},setpts@k${i}=PTS,` : '');
   const graph = `[0:v]fps=30,split=${outs.length}${outs.map((o, i) => `[s${i}]`).join('')};` +
-    outs.map((o, i) => `[s${i}]scale='min(${o.full ? o.width : Math.min(o.width, maxW)},iw)':-2${software ? ',format=yuv420p' : ''}[o${i}]`).join(';');
-  const args = ['-hide_banner', '-loglevel', 'error', ...captureArgs(), '-filter_complex', graph];
+    outs.map((o, i) => `[s${i}]${gate(i)}scale='min(${o.full ? o.width : Math.min(o.width, maxW)},iw)':-2${software ? ',format=yuv420p' : ''}[o${i}]`).join(';');
+  const args = ['-hide_banner', '-loglevel', 'error', '-stats_period', '0.05', ...captureArgs(), '-filter_complex', graph];
   outs.forEach((o, i) => {
     if (mode !== 'jpeg') {
-      // A keyframe every 2 seconds, no B-frames, a marker in front of every frame.
+      // A keyframe every 2 seconds (or when asked for), no B-frames, a marker in front of every frame.
+      // "passthrough": a paused branch must not be filled up with repeated frames.
       const enc = software
         // maxrate/bufsize keep any one frame (keyframes too) to about a quarter second of data, so no big bursts.
         ? ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-b:v', `${o.kbps}k`, '-maxrate', `${o.kbps}k`, '-bufsize', `${Math.round(o.kbps / 4)}k`]
         : ['-c:v', 'h264_videotoolbox', '-realtime', '1', '-allow_sw', '1', '-b:v', `${o.kbps}k`];
-      args.push('-map', `[o${i}]`, ...enc, '-g', String(o.fps * 2), '-bf', '0', '-bsf:v', 'h264_metadata=aud=insert', '-f', 'h264', `pipe:${3 + i}`);
+      args.push('-map', `[o${i}]`, ...enc, '-fps_mode', 'passthrough', '-g', '600',
+        '-force_key_frames', 'expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+2))', '-bf', '0', '-bsf:v', 'h264_metadata=aud=insert', '-f', 'h264', `pipe:${3 + i}`);
     } else {
       args.push('-map', `[o${i}]`, '-c:v', 'mjpeg', '-q:v', String(o.q), ...o.extra, '-f', 'mjpeg', `pipe:${3 + i}`);
     }
   });
-  const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe', ...outs.map(() => 'pipe')] });
+  const proc = spawn('ffmpeg', args, { stdio: [mode === 'jpeg' ? 'ignore' : 'pipe', 'ignore', 'pipe', ...outs.map(() => 'pipe')] });
   ff = proc;
+  const mine = video = mode === 'jpeg' ? null : { proc, open: new Set([level]), jump: outs.map(() => 0), current: level, keyAt: Date.now(), openedAt: 0 };
+  if (proc.stdin) proc.stdin.on('error', () => {});
   const procMode = mode;
   let gotFrame = false;
-  let current = level; // the video level being sent; it changes only on a keyframe of the wanted level
   const first = () => {
     if (!gotFrame && streamError) { streamError = ''; broadcastJson(statusMsg()); }
     gotFrame = true;
@@ -529,8 +565,8 @@ function startStream() {
         first();
         if (ff !== proc) return;
         const key = isKeyframe(au);
-        if (current !== level && i === level && key) current = level; // switch levels on a keyframe
-        if (i === current) broadcastFrame(key ? F_KEY : F_DELTA, au);
+        if (mine.current !== level && i === level && key) { mine.current = level; checkLevels(); } // switch levels on a keyframe
+        if (i === mine.current) broadcastFrame(key ? F_KEY : F_DELTA, au);
       };
       pipe.on('data', (chunk) => {
         arrivals += 1;
@@ -581,7 +617,8 @@ function startStream() {
     }
   });
   let errText = '';
-  proc.stdio[2].on('data', (d) => { errText = (errText + d).slice(-600); });
+  // ffmpeg also answers every command here; only real errors are of interest.
+  proc.stdio[2].on('data', (d) => { errText = (errText + String(d).replace(/Enter command:[^\n]*\n?|Command reply[^\n]*\n?/g, '').trim()).slice(-600); });
   proc.on('error', (e) => { errText = String(e.message); });
   // No picture after a few seconds usually means macOS is waiting for permission.
   const waitTimer = setTimeout(() => {
@@ -676,6 +713,7 @@ function setLevel(n) {
   n = Math.max(0, Math.min(MODES[mode].levels.length - 1, n));
   if (n === level) return;
   level = n;
+  checkLevels();
   broadcastJson(statusMsg());
 }
 setInterval(() => {
@@ -684,6 +722,7 @@ setInterval(() => {
     level = MODES[mode].start; baseRtt = Infinity; goodRun = 0; pingSent = 0; failedAt.fill(0); recentAnswers = []; sentAt.clear();
     return;
   }
+  checkLevels();
   recentAnswers.push(pongs.length);
   if (recentAnswers.length > 10) recentAnswers.shift();
   const responders = Math.min(pingExpected, Math.max(...recentAnswers));
@@ -961,6 +1000,7 @@ function onMessage(m, from) { // from = the local viewer's socket, or null when 
       else if (m.h264 !== true) hubVideo = false;
       else if (hubVideo === null) hubVideo = true;
       return checkMode();
+    case 'keyframe': return askKeyframe();
     case 'cursor':
       if (showCursor === !!m.on) return;
       showCursor = !!m.on;

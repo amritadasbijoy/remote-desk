@@ -8,16 +8,22 @@ LABEL="com.remotedesk.host"
 SRC="$(cd "$(dirname "$0")" && pwd)"
 DEST="$HOME/Library/Application Support/RemoteDesk"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-NODE="$(command -v node)"
+NODE="$(command -v node || true)"
 
-launchctl bootout "gui/$UID/$LABEL" 2>/dev/null || true
+# Stops the running host and waits until it is really gone (starting it again too soon fails).
+stop_host() {
+  launchctl bootout "gui/$UID/$LABEL" 2>/dev/null || true
+  for _ in $(seq 1 20); do launchctl print "gui/$UID/$LABEL" >/dev/null 2>&1 || return 0; sleep 0.5; done
+}
 
 if [ "$1" = "remove" ]; then
+  stop_host
   rm -f "$PLIST"
   echo "Auto-start removed. Files stay in: $DEST"
   exit 0
 fi
 
+# Everything that can go wrong comes first: the host that runs now is stopped only when the new one is ready.
 [ -n "$NODE" ] || { echo "node not found"; exit 1; }
 command -v ffmpeg >/dev/null || { echo "ffmpeg not found"; exit 1; }
 
@@ -55,6 +61,7 @@ cat > "$PLIST" <<EOF
 </plist>
 EOF
 
+stop_host
 launchctl bootstrap "gui/$UID" "$PLIST"
 echo "Installed. Remote Desk now starts at login."
 echo "Files: $DEST"

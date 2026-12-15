@@ -25,11 +25,16 @@ struct RootView: View {
     }
 }
 
-/// Turns what the user typed into a URL. "100.1.2.3:8790" becomes "http://100.1.2.3:8790".
+/// Turns what the user typed into a URL. A site name gets https: "desk.example.com" becomes "https://desk.example.com".
+/// A number address or a name on the home network gets http: "100.1.2.3:8790" becomes "http://100.1.2.3:8790".
 func hostURL(_ text: String) -> URL? {
     var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
     if s.isEmpty { return nil }
-    if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") { s = "http://" + s }
+    if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") {
+        let name = s.prefix { $0 != ":" && $0 != "/" }.lowercased()
+        let local = s.hasPrefix("[") || !name.contains(".") || name.hasSuffix(".local") || name.allSatisfy { $0.isNumber || $0 == "." }
+        s = (local ? "http://" : "https://") + s
+    }
     guard let url = URL(string: s), let host = url.host, !host.isEmpty else { return nil }
     return url
 }

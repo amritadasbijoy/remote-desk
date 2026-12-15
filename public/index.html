@@ -16,6 +16,8 @@
   button, input, select { font: inherit; color: inherit; }
   [hidden] { display: none !important; }
 
+  #offline { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+  #offline[hidden] { display: none; }
   #login { height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; }
   #login form { width: 100%; max-width: 320px; display: flex; flex-direction: column; gap: 12px; }
   #login h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
@@ -62,6 +64,7 @@
   #keys button { flex: none; min-width: 42px; padding: 7px 10px; background: transparent; border: 1px solid var(--line);
     border-radius: 6px; touch-action: manipulation; }
   #keys button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #keys button.held { box-shadow: inset 0 0 0 2px #fff; } /* tapped twice: stays down */
   /* Wide screens: the More items are part of the toolbar, with Full screen and Log out at the far right. */
   #moreBtn { display: none; }
   #moreBox { display: contents; }
@@ -122,6 +125,7 @@
 </head>
 <body>
 
+<div id="offline" hidden>No connection. Trying again...</div>
 <div id="login" hidden>
   <form id="loginForm">
     <h1>Remote Desk</h1>
@@ -163,10 +167,10 @@
   <div id="keys" hidden>
     <button type="button" data-k="53">Esc</button>
     <button type="button" data-k="48">Tab</button>
-    <button type="button" data-m="8">Cmd</button>
-    <button type="button" data-m="2">Ctrl</button>
-    <button type="button" data-m="4">Opt</button>
-    <button type="button" data-m="1">Shift</button>
+    <button type="button" data-m="8" title="Tap: for the next key. Tap twice: stays down until tapped again.">Cmd</button>
+    <button type="button" data-m="2" title="Tap: for the next key. Tap twice: stays down until tapped again.">Ctrl</button>
+    <button type="button" data-m="4" title="Tap: for the next key. Tap twice: stays down until tapped again.">Opt</button>
+    <button type="button" data-m="1" title="Tap: for the next key. Tap twice: stays down until tapped again.">Shift</button>
     <button type="button" data-k="123">&larr;</button>
     <button type="button" data-k="125">&darr;</button>
     <button type="button" data-k="126">&uarr;</button>
@@ -249,7 +253,9 @@ function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj))
 
 // ---------- login ----------
 async function boot() {
-  const r = await fetch('/session');
+  const r = await Promise.race([fetch('/session').catch(() => null), new Promise((done) => setTimeout(done, 8000))]);
+  $('offline').hidden = !!r && (r.ok || r.status === 401);
+  if (!$('offline').hidden) return void setTimeout(boot, 2000); // no network yet, or the server is just starting
   if (r.ok) showViewer(); else showLogin();
 }
 function showLogin() {
@@ -344,6 +350,14 @@ function findSps(d) {
   }
   return null;
 }
+/** The picture cannot go on without a whole new one: ask for it now instead of waiting for the next regular one. */
+let keyAsked = 0;
+function askKeyframe() {
+  if (vdec && vdec.decodeQueueSize > 2) return; // still busy with what it has
+  if (performance.now() - keyAsked < 700) return;
+  keyAsked = performance.now();
+  send({ t: 'keyframe' });
+}
 function feedVideo(data, key) {
   if (videoOff || !CAN_VIDEO) return;
   if (key) {
@@ -361,7 +375,7 @@ function feedVideo(data, key) {
     }
     vWaitKey = false;
   }
-  if (!vdec || vWaitKey) return;
+  if (!vdec || vWaitKey) return askKeyframe();
   if (vdec.decodeQueueSize > 8) { vWaitKey = true; return; } // the decoder is behind: skip to the next keyframe
   try {
     vdec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: (vTime += 33333), data }));
@@ -384,6 +398,8 @@ function dropSocket() { // lets go of the current connection without its close h
 /** The connection is gone (closed, or silent for too long): say so on the picture and try again. */
 async function lost() {
   dropSocket();
+  clearMods(); // the computer lets go of held keys when the connection ends
+  stopTransfers('The connection was lost.');
   netDelay = null;
   setState('Disconnected. Retrying...');
   $('lost').hidden = $('viewer').hidden;
@@ -443,6 +459,7 @@ setInterval(() => {
   if (ws.readyState === 1 ? !hostDown && performance.now() - lastHeard > 6000 : ws.readyState === 0 && performance.now() - connectAt > 8000) return void lost();
   if (ws.readyState !== 1) { netDelay = null; return; }
   micCheck();
+  if (download && performance.now() - download.at > 30000) stopTransfers('The computer did not answer.', true);
   if (soundOn && actx && actx.state !== 'running' && !document.hidden) actx.resume().catch(() => {});
   echoId = Math.random().toString(36).slice(2, 10);
   echoSent = performance.now();
@@ -451,6 +468,8 @@ setInterval(() => {
 function onStatus(m) {
   if (m.t !== 'status') return;
   hostDown = !m.sw && !!m.error; // the hub saying the computer is offline: silence is expected then
+  if (hostDown) stopTransfers('The computer went offline.');
+  else for (const id of stopped.splice(0)) send({ t: 'cancel', id }); // in case the computer still holds them open
   remoteW = m.sw || 0;
   const pick = $('screenPick');
   if (pick.options.length !== m.screens) {
@@ -531,9 +550,11 @@ function twoFingerMove() {
     else if (Math.hypot(g.cx - gStart.cx, g.cy - gStart.cy) > 10) gesture = 'scroll';
     else return;
     gLast = g;
+    // Touch mode: scroll what is under the fingers, not where the computer's pointer was left.
+    if (gesture === 'scroll' && !mouseMode) send({ t: 'move', ...pos({ clientX: gStart.cx, clientY: gStart.cy }) });
     return;
   }
-  if (gesture === 'scroll') send({ t: 'scroll', dx: (g.cx - gLast.cx) * 3, dy: (g.cy - gLast.cy) * 3 });
+  if (gesture === 'scroll') scrollBy((g.cx - gLast.cx) * 3, (g.cy - gLast.cy) * 3);
   else {
     const r = $('stage').getBoundingClientRect();
     const ox = r.left + canvas.offsetLeft, oy = r.top + canvas.offsetTop;
@@ -786,6 +807,7 @@ stage.addEventListener('pointerdown', (e) => {
   }
   e.preventDefault();
   try { stage.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+  if (e.isPrimary) forgetTouches(); // the first finger on the glass: anything still remembered is a finger whose end was never reported
   touches.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, ts: e.timeStamp, px: ptr.x, py: ptr.y });
   clearTimeout(holdTimer);
   if (touches.size === 1) {
@@ -848,6 +870,16 @@ stage.addEventListener('pointermove', (e) => {
   showLoupe(p); // aiming or dragging: show what the finger is covering
   edgePan(e);
 });
+/** Drops fingers that are not there any more (the app was left in the middle of a touch). */
+function forgetTouches() {
+  if (!touches.size) return;
+  const [t] = touches.values();
+  touches.clear();
+  clearTimeout(holdTimer); clearInterval(nudgeTimer);
+  stopEdgePan(); hideLoupeSoon();
+  if (touchDrag) send({ t: 'up', b: 0, c: 1, ...(mouseMode ? ptr : pos({ clientX: t.x, clientY: t.y })) });
+  touchDrag = touchScroll = swiping = aim = held = false;
+}
 function pointerEnd(e) {
   flushMove();
   if (e.pointerType !== 'touch') {
@@ -858,6 +890,7 @@ function pointerEnd(e) {
   const t = touches.get(e.pointerId);
   if (!t) return;
   touches.delete(e.pointerId);
+  if (touches.size === 2) { gLast = twoFingers(); if (!gesture) gStart = gLast; } // a third finger went up: carry on from the two that are left, without a jump
   if (touches.size > 0) return;
   clearTimeout(holdTimer);
   const lifted = e.type === 'pointerup';
@@ -907,7 +940,7 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   const k = e.deltaMode === 1 ? 20 : 1;
-  send({ t: 'scroll', dx: -e.deltaX * k, dy: -e.deltaY * k });
+  scrollBy(-e.deltaX * k, -e.deltaY * k);
 }, { passive: false });
 
 // ---------- keyboard ----------
@@ -941,11 +974,36 @@ window.addEventListener('blur', () => send({ t: 'release' }));
 const kb = $('kb');
 // Key row for phones. Cmd/Ctrl/Opt/Shift stay on for the next key only.
 const keysRow = $('keys');
-let mods = 0;
-function clearMods() { mods = 0; for (const b of keysRow.querySelectorAll('.on')) b.classList.remove('on'); }
+// Two quick taps hold the key down on the computer until it is tapped again (Cmd held + Tab, Tab = walk through the apps).
+let mods = 0, heldMods = 0, modTap = { m: 0, t: 0 };
+const MOD_CODES = { 8: 55, 2: 59, 4: 58, 1: 56 };
+function showMods() {
+  for (const b of keysRow.querySelectorAll('[data-m]')) {
+    b.classList.toggle('on', !!(mods & b.dataset.m));
+    b.classList.toggle('held', !!(heldMods & b.dataset.m));
+  }
+}
+function holdMod(m, on) {
+  heldMods = on ? heldMods | m : heldMods & ~m;
+  send({ t: 'key', k: MOD_CODES[m], d: on, f: heldMods });
+}
+function tapMod(m) {
+  const again = modTap.m === m && performance.now() - modTap.t < 400;
+  modTap = { m, t: performance.now() };
+  if (heldMods & m) { holdMod(m, false); mods &= ~m; }
+  else if (!(mods & m)) mods |= m;
+  else if (again) holdMod(m, true);
+  else mods &= ~m;
+  showMods();
+}
+function clearMods() {
+  for (const m of [8, 2, 4, 1]) if (heldMods & m) holdMod(m, false);
+  mods = 0;
+  showMods();
+}
 function tapKey(k) {
   send({ t: 'key', k, d: true, f: mods }); send({ t: 'key', k, d: false, f: mods });
-  if (mods) clearMods();
+  if (mods !== heldMods) { mods = heldMods; showMods(); }
 }
 const SYMBOL_KEYS = { ' ': 49, ',': 43, '.': 47, '/': 44, '-': 27, '=': 24, '[': 33, ']': 30, ';': 41, "'": 39, '\\': 42, '`': 50 };
 function charKey(c) {
@@ -958,7 +1016,7 @@ keysRow.addEventListener('pointerdown', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   if (b.id === 'kbDone') { clearMods(); return kb.blur(); }
-  if (b.dataset.m) { mods ^= Number(b.dataset.m); b.classList.toggle('on'); }
+  if (b.dataset.m) tapMod(Number(b.dataset.m));
   else tapKey(Number(b.dataset.k));
 });
 // Do not take focus away from the text box, or the phone keyboard closes.
@@ -1205,6 +1263,7 @@ for (const b of MIC_BTNS) b.addEventListener('click', () => setMic(!micOn));
 
 // Coming back to the app: check the connection at once, and wake the sound and the microphone.
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden) forgetTouches();
   if (document.hidden || $('viewer').hidden) return;
   if (!ws || ws.readyState > 1) connect();
   else if (ws.readyState === 1) { lastHeard = Math.min(lastHeard, performance.now() - 3500); send({ t: 'echo', n: 'wake' }); } // 2.5 s to answer
@@ -1320,6 +1379,17 @@ let filesDir = '';      // folder being shown, relative to the home folder
 let download = null;    // { id, name, size, got, parts }
 let readyFile = null;   // the last downloaded file, waiting for Save / Share
 let ackWaiter = null;   // the upload waits here for the computer to confirm each piece
+const stopped = [];     // transfers cut off here that the computer has not been told about yet
+/** Ends a file transfer that cannot go on, so that the next one can start. */
+function stopTransfers(why, tell) {
+  if (download) {
+    stopped.push(download.id);
+    fileNote('Could not get ' + download.name + '. ' + why + ' Tap it to try again.');
+    download = null;
+  }
+  if (ackWaiter) { const w = ackWaiter; ackWaiter = null; stopped.push(w.id); w.reject(new Error(why)); }
+  if (tell) for (const id of stopped.splice(0)) send({ t: 'cancel', id });
+}
 const newId = () => Math.random().toString(36).slice(2, 12);
 const fileNote = (text) => { $('filesNote').textContent = text; };
 function sizeText(n) {
@@ -1358,7 +1428,8 @@ function showFolder(m) {
     row.addEventListener('click', () => {
       if (e.d) return send({ t: 'ls', path: full });
       if (download) return fileNote('Wait for the current file to finish.');
-      download = { id: newId(), name: e.n, size: e.s, got: 0, parts: [] };
+      if (!ws || ws.readyState !== 1 || hostDown) return fileNote('Not connected right now. Try again in a moment.');
+      download = { id: newId(), name: e.n, size: e.s, got: 0, parts: [], at: performance.now() };
       $('filesSave').hidden = true;
       fileNote('Getting ' + e.n + '...');
       send({ t: 'get', id: download.id, path: full });
@@ -1388,6 +1459,7 @@ function waitForAck(id) {
   });
 }
 async function sendFile(file) {
+  if (!ws || ws.readyState !== 1 || hostDown) throw new Error('Not connected right now.');
   const id = newId();
   fileNote('Sending ' + file.name + '...');
   send({ t: 'put', id, name: file.name, dir: filesDir, size: file.size });
@@ -1461,6 +1533,7 @@ window.onHostExtra = (m) => {
     const bytes = fromBase64(m.d);
     download.parts.push(bytes);
     download.got += bytes.length;
+    download.at = performance.now();
     send({ t: 'ack', id: m.id, q: m.q });
     fileNote('Getting ' + download.name + ': ' + Math.round(download.got / Math.max(1, download.size) * 100) + '%');
   }

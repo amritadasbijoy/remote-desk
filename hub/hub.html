@@ -38,10 +38,13 @@
   .fast { flex: none; background: var(--accent); border: 0; border-radius: 10px; padding: 0 16px; font-weight: 600; color: #fff; cursor: pointer; }
   .hint { color: var(--dim); font-size: 13px; margin-top: 14px; }
   #empty { color: var(--dim); }
+  #offline { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+  #offline[hidden] { display: none; }
 </style>
 </head>
 <body>
 <main>
+  <div id="offline" hidden>No connection. Trying again...</div>
   <div id="login" hidden>
     <h1>Remote Desk</h1>
     <form id="loginForm">
@@ -67,8 +70,8 @@
 const $ = (id) => document.getElementById(id);
 let timer = null;
 
-function showLogin() { clearInterval(timer); $('list').hidden = true; $('login').hidden = false; $('password').focus(); }
-function showList() { $('login').hidden = true; $('list').hidden = false; clearInterval(timer); timer = setInterval(refresh, 5000); }
+function showLogin() { $('offline').hidden = true; clearInterval(timer); $('list').hidden = true; $('login').hidden = false; $('password').focus(); }
+function showList() { $('login').hidden = $('offline').hidden = true; $('list').hidden = false; clearInterval(timer); timer = setInterval(refresh, 5000); }
 
 // Which direct (Tailscale) addresses this device can reach right now. Checked in the background.
 const reachable = {};
@@ -99,9 +102,13 @@ async function openFast(id) {
 
 async function refresh() {
   let r;
-  try { r = await fetch('/api/devices'); } catch { return; }
-  if (r.status === 401) return showLogin();
-  if (!r.ok) return;
+  try { r = await Promise.race([fetch('/api/devices'), new Promise((done) => setTimeout(done, 8000))]); } catch { /* no network */ }
+  if (r && r.status === 401) return showLogin();
+  if (!r || !r.ok) {
+    // Nothing on the page yet: say so and keep trying. Once the list shows, it refreshes by itself anyway.
+    if ($('login').hidden && $('list').hidden) { $('offline').hidden = false; setTimeout(refresh, 2000); }
+    return;
+  }
   const devices = await r.json();
   showList();
   const box = $('devices');

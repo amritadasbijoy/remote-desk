@@ -7,6 +7,7 @@
 //   node hub.js                      run the hub
 const http = require('http');
 const fs = require('fs');
+const net = require('net');
 const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
@@ -162,14 +163,25 @@ function authed(req) {
 
 // ---------- login attempts: 5 wrong tries block that address for 15 minutes ----------
 const fails = new Map();
-const clientIp = (req) => String(req.headers['x-real-ip'] || req.socket.remoteAddress || '');
+// The hub listens on 127.0.0.1 only, so every request comes from the web server in front of it, which must put the
+// visitor's address in X-Real-IP itself (see README). One IPv6 connection has endless addresses: its first half counts.
+function clientIp(req) {
+  const given = String(req.headers['x-real-ip'] || '').trim();
+  const ip = net.isIP(given) ? given : String(req.socket.remoteAddress || '');
+  if (!net.isIPv6(ip) || ip.toLowerCase().startsWith('::ffff:')) return ip.replace(/^::ffff:/i, '');
+  const [head, tail] = ip.split('%')[0].toLowerCase().split('::');
+  const a = head ? head.split(':') : [], b = tail ? tail.split(':') : [];
+  const all = tail === undefined ? a : [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b];
+  return all.slice(0, 4).map((x) => parseInt(x, 16).toString(16)).join(':') + '::/64';
+}
 function blocked(ip) { const f = fails.get(ip); return !!f && f.until > Date.now(); }
 function failed(ip) {
   const f = fails.get(ip) || { n: 0, until: 0 };
   f.n += 1;
   if (f.n >= 5) { f.n = 0; f.until = Date.now() + 15 * 60 * 1000; console.log('Login blocked for 15 minutes: ' + ip); }
   fails.set(ip, f);
-  if (fails.size > 5000) fails.clear();
+  // Keep the list small, but never forget an address that is blocked now: then a flood could lift its own block.
+  if (fails.size > 5000) for (const [k, v] of fails) if (v.until < Date.now() && k !== ip) fails.delete(k);
 }
 
 // ---------- http ----------
@@ -284,10 +296,17 @@ function toViewers(id, data, binary) {
     if (type === 4) { if (v.wantsSound && v.bufferedAmount < 256 * 1024) v.send(data, { binary: true }); continue; }
     // Video: a viewer starts on a keyframe, and one that falls behind skips ahead to the next keyframe.
     if (v.bufferedAmount > 192 * 1024) { v.needKey = true; continue; }
-    if (v.needKey !== false && type !== 2) continue;
+    if (v.needKey !== false && type !== 2) { askKeyframe(id); continue; }
     v.needKey = false;
     v.send(data, { binary: true });
   }
+}
+/** A viewer can only start on a whole picture: ask the computer for one now, at most twice a second. */
+function askKeyframe(id) {
+  const h = hosts.get(id);
+  if (!h || h.ws.readyState !== 1 || Date.now() - (h.keyAsked || 0) < 500) return;
+  h.keyAsked = Date.now();
+  h.ws.send(JSON.stringify({ t: 'keyframe' }));
 }
 function tellHost(id) {
   const h = hosts.get(id);

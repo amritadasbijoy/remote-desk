@@ -382,6 +382,7 @@ function connect() {
     $('lost').hidden = true;
     retries = 0;
     lastHeard = performance.now();
+    if (videoOff && CAN_VIDEO) { videoOff = false; videoErrors = []; videoWhy = ''; } // a new connection gives video another try
     resetVideo();
     send({ t: 'caps', h264: CAN_VIDEO && !videoOff, why: videoWhy, px: Math.round(Math.max(screen.width, screen.height) * (window.devicePixelRatio || 1)) }); // can this page decode video?
     send({ t: 'cursor', on: !mouseMode && !COARSE }); // the computer's pointer is in the picture only for a desktop mouse
@@ -966,7 +967,7 @@ function kbShown(on) {
   applyView();
 }
 kb.addEventListener('focus', () => kbShown(true));
-kb.addEventListener('blur', () => kbShown(false));
+kb.addEventListener('blur', () => { clearMods(); kbShown(false); }); // a Cmd or Ctrl left on would turn the next letter into a shortcut
 
 function setBare(on) { // hides the bars so the picture gets the whole screen
   $('viewer').classList.toggle('bare', on);
@@ -1003,8 +1004,11 @@ function playSound(data) {
   if (soundAt > now + 0.3) return;              // too much waiting to be played: skip this bit to catch up
   if (soundAt < now + 0.01) soundAt = now + 0.08; // ran dry (or just started): begin a little ahead again
   const src = actx.createBufferSource();
+  // After a network hiccup more sound is waiting than needed. It is played a touch faster until the delay is small again.
+  const rate = soundAt > now + 0.14 ? 1.04 : 1;
+  src.playbackRate.value = rate;
   src.buffer = buf; src.connect(actx.destination); src.start(soundAt);
-  soundAt += buf.duration;
+  soundAt += buf.duration / rate;
 }
 function feedSound(bytes) {
   if (!soundOn || !adec || adec.state !== 'configured') return;

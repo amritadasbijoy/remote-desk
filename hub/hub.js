@@ -224,6 +224,7 @@ const server = http.createServer(async (req, res) => {
     if (blocked(ip)) return json(res, 429, { error: 'Too many tries. Wait 15 minutes.' });
     let body;
     try { body = JSON.parse(await readBody(req)); } catch { return json(res, 400, { error: 'Bad request' }); }
+    if (blocked(ip)) return json(res, 429, { error: 'Too many tries. Wait 15 minutes.' }); // again: tries sent together all passed the first check
     const c = readConfig();
     const given = crypto.scryptSync(String((body && body.password) || ''), c.salt, 32);
     const passOk = crypto.timingSafeEqual(given, Buffer.from(c.passwordHash, 'hex'));

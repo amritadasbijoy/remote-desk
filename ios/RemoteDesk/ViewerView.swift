@@ -105,12 +105,13 @@ struct HostPage: UIViewRepresentable {
                      initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
                      decisionHandler: @escaping (WKPermissionDecision) -> Void) {
             let host = origin.host.lowercased() // the same pages the app is willing to open: the hub and the Fast link
-            decisionHandler(type == .microphone && (host == homeHost || host.hasSuffix(".ts.net")) ? .grant : .deny)
+            decisionHandler(type == .microphone && (host == homeHost || fastHosts.contains(host)) ? .grant : .deny)
         }
 
         let onResult: (String?) -> Void
         var loaded = 0
         var homeHost = ""
+        var fastHosts = Set<String>() // computers' own addresses that the hub page sent the app to
         weak var webView: WKWebView?
 
         /// Messages from the page: {action: "save", name, data(base64)}, {action: "paste"}, {action: "copy", text}.
@@ -159,10 +160,16 @@ struct HostPage: UIViewRepresentable {
             onResult(error.localizedDescription)
         }
         // Stay on Remote Desk pages: the address the app was given (the hub), and a computer's own
-        // Tailscale address (*.ts.net) that the hub's Fast button opens. Other links are not opened in the app.
+        // Tailscale address (*.ts.net), but only one that the hub page itself leads to (its Fast button).
+        // Other links are not opened in the app.
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let host = action.request.url?.host?.lowercased() else { return .allow }
-            return host == homeHost || host.hasSuffix(".ts.net") ? .allow : .cancel
+            if host == homeHost || fastHosts.contains(host) { return .allow }
+            if host.hasSuffix(".ts.net"), webView.url?.host?.lowercased() == homeHost {
+                fastHosts.insert(host)
+                return .allow
+            }
+            return .cancel
         }
     }
 }

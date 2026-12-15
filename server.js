@@ -83,7 +83,8 @@ function input(line) {
 }
 
 // ---------- auth ----------
-const sessions = new Set();
+const sessions = new Map(); // token -> when it stops working (30 days, like the cookie)
+const SESSION_MS = 30 * 24 * 3600 * 1000;
 let fails = 0;
 let lockedUntil = 0;
 
@@ -93,7 +94,13 @@ function cookieToken(req) {
   const m = /(?:^|;\s*)rd=([A-Za-z0-9_-]+)/.exec(req.headers.cookie || '');
   return m ? m[1] : null;
 }
-function authed(req) { const t = cookieToken(req); return !!t && sessions.has(t); }
+function authed(req) {
+  const t = cookieToken(req);
+  if (!t || !sessions.has(t)) return false;
+  if (sessions.get(t) > Date.now()) return true;
+  sessions.delete(t);
+  return false;
+}
 
 // ---------- sign-in tickets from the hub ----------
 const usedTickets = new Map(); // nonce -> expiry, so a ticket cannot be used twice
@@ -158,6 +165,8 @@ const server = http.createServer(async (req, res) => {
     if (Date.now() < lockedUntil) return json(res, 429, { error: 'Too many tries. Wait 5 minutes.' });
     let body;
     try { body = JSON.parse(await readBody(req)); } catch { return json(res, 400, { error: 'Bad request' }); }
+    // Checked again: many tries sent at the same moment all passed the first check before any of them was counted.
+    if (Date.now() < lockedUntil) return json(res, 429, { error: 'Too many tries. Wait 5 minutes.' });
     if (!passwordOk(body && body.password)) {
       fails += 1;
       if (fails >= 5) { lockedUntil = Date.now() + 5 * 60 * 1000; fails = 0; }
@@ -165,7 +174,7 @@ const server = http.createServer(async (req, res) => {
     }
     fails = 0;
     const token = crypto.randomBytes(24).toString('base64url');
-    sessions.add(token);
+    sessions.set(token, Date.now() + SESSION_MS);
     return json(res, 200, { ok: true }, {
       'Set-Cookie': `rd=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`,
     });
@@ -177,7 +186,7 @@ const server = http.createServer(async (req, res) => {
     try { ticket = new URLSearchParams(await readBody(req)).get('t') || ''; } catch { /* too large */ }
     if (!ticketOk(ticket)) { res.writeHead(403, { 'Content-Type': 'text/plain' }); return res.end('This sign-in link is not valid any more. Go back and try again.'); }
     const token = crypto.randomBytes(24).toString('base64url');
-    sessions.add(token);
+    sessions.set(token, Date.now() + SESSION_MS);
     res.writeHead(303, { Location: '/', 'Cache-Control': 'no-store', 'Set-Cookie': `rd=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` });
     return res.end();
   }
@@ -358,11 +367,13 @@ function takeInput(want) {
     });
   });
 }
-function giveInputBack() {
+function giveInputBack(wait) { // wait: finish before returning (used when the host is stopping)
   let uid = '';
   try { uid = fs.readFileSync(MIC_PREV, 'utf8').trim(); } catch { return; }
   try { fs.unlinkSync(MIC_PREV); } catch { /* already gone */ }
-  if (uid && fs.existsSync(AUDIO_BIN)) execFile(AUDIO_BIN, ['input-uid', uid], () => {});
+  if (!uid || !fs.existsSync(AUDIO_BIN)) return;
+  if (!wait) return void execFile(AUDIO_BIN, ['input-uid', uid], () => {});
+  try { execFileSync(AUDIO_BIN, ['input-uid', uid], { timeout: 3000, stdio: 'ignore' }); } catch { /* the next start tries again */ }
 }
 function micFailed(why) {
   console.log('Microphone: ' + why);
@@ -792,6 +803,12 @@ async function listFolder(rel) {
   }
 }
 
+/** Nobody is connected any more: unfinished file transfers are closed, so they cannot block the next ones. */
+function dropTransfers() {
+  if (viewerCount() > 0) return;
+  for (const id of [...downloads.keys()]) endDownload(id, 'Cancelled.');
+  for (const id of [...uploads.keys()]) endUpload(id, 'Cancelled.');
+}
 function endDownload(id, error) {
   const d = downloads.get(id);
   if (!d) return;
@@ -987,6 +1004,7 @@ server.on('upgrade', (req, socket, head) => {
       presence();
       checkSound();
       stopMic(ws);
+      dropTransfers();
       if (wss.clients.size === 0 && hubViewers === 0) stopStream(); else checkMode();
     });
   });
@@ -1001,7 +1019,7 @@ let hubHostName = ''; // shown to direct viewers as the way back to the device l
 try { hubHostName = new URL(cfg.hub.url).host; } catch { /* no hub set */ }
 function hubConnect() {
   if (!cfg.hub || !cfg.hub.url || !cfg.hub.key) return;
-  const ws = new WebSocket(cfg.hub.url, { headers: { Authorization: 'Bearer ' + cfg.hub.key }, maxPayload: 300 * 1024 });
+  const ws = new WebSocket(cfg.hub.url, { headers: { Authorization: 'Bearer ' + cfg.hub.key }, maxPayload: 300 * 1024, handshakeTimeout: 15000 });
   hubWs = ws;
   let alive = null;
   const beat = () => { clearTimeout(alive); alive = setTimeout(() => ws.terminate(), 70000); }; // the hub pings every 25 s
@@ -1023,6 +1041,7 @@ function hubConnect() {
     if (hubViewers === 0) { hubVideo = null; hubSound = false; stopMic(null); }
     presence();
     checkSound();
+    dropTransfers();
     if (before === 0 && hubViewers > 0) ws.needKey = true;
     if (hubViewers > 0) { input('info'); scheduleStart(); ws.send(JSON.stringify(statusMsg())); }
     if (hubViewers < before && helper) input('release');
@@ -1036,6 +1055,7 @@ function hubConnect() {
     hubViewers = 0; hubVideo = null; hubSound = false; stopMic(null);
     presence();
     checkSound();
+    dropTransfers();
     if (wss.clients.size === 0) stopStream(); else checkMode();
     setTimeout(hubConnect, 5000).unref();
   });
@@ -1047,12 +1067,25 @@ else { buildHelper(); startHelper(); if (!WIN) giveInputBack(); } // a microphon
 // Keep the Mac and its display awake while the host is running. (On Windows the input helper does this.)
 if (!WIN && !TEST) spawn('caffeinate', ['-dis', '-w', String(process.pid)], { stdio: 'ignore' }).on('error', () => {});
 
-function shutdown() { if (ff) ff.kill('SIGKILL'); if (helper) helper.kill(); process.exit(0); }
+function shutdown() {
+  if (ff) ff.kill('SIGKILL');
+  if (helper) helper.kill();
+  if (mic) { try { mic.proc.kill(); } catch { /* gone */ } }
+  if (!WIN && !TEST) giveInputBack(true); // the Mac gets its own microphone back
+  process.exit(0);
+}
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
 // Only this computer can reach the host: the hub and the Tailscale link both come in through 127.0.0.1.
 // "lan": true in config.json opens it to the local network again (plain http, so only on a network you trust).
+// The log is kept small: past 5 MB only its last part stays.
+if (!TEST) {
+  try {
+    const logFile = path.join(DIR, 'host.log');
+    if (fs.statSync(logFile).size > 5 * 1024 * 1024) fs.writeFileSync(logFile, fs.readFileSync(logFile).subarray(-512 * 1024));
+  } catch { /* no log file */ }
+}
 server.listen(cfg.port, cfg.lan === true ? '0.0.0.0' : '127.0.0.1', () => {
   console.log(`Remote Desk is running: http://localhost:${cfg.port}`);
   hubConnect();

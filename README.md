@@ -1,23 +1,37 @@
 # Remote Desk
 
-A self-hosted remote desktop. Leave your Mac at home, then see and control it from an iPhone, an Android phone or any browser.
+A self-hosted remote desktop. Leave your Mac at home, then see and control it from an iPhone, an iPad, an Android phone or any browser.
 
-I built it so I can travel without my laptop and still do emergency client work on the Mac from my phone.
+I built it so I can travel without my laptop and still work on the Mac: talk to an AI chat with the phone's microphone, write prompts, fetch files, do emergency client work.
+
+![The viewer on an iPad, showing the computer's screen with the toolbar on top](docs/ipad.png)
 
 - No third-party remote desktop service. The host, the relay server and the apps are all in this repository.
 - Small code base: the host is one Node.js file, the viewer is one HTML page, the relay is one Node.js file.
 - One dependency (`ws`). Screen capture and encoding use ffmpeg.
 
+## Screenshots
+
+On a phone it opens in full screen. One small handle holds the main buttons.
+
+![The viewer on a phone in full screen, with the handle open](docs/phone.png)
+
+| Log in | Your computers | Write | Files |
+| --- | --- | --- | --- |
+| ![Login page with password and 6-digit code](docs/login.png) | ![List of computers, online and offline](docs/devices.png) | ![Box for writing a longer text first](docs/write.png) | ![Files in the computer's home folder](docs/files.png) |
+
+The pictures were taken on a test server with a made-up desktop and made-up files.
+
 ## What you can do with it
 
-- **See the screen live** in H.264 video at up to 1920 wide and 30 frames a second, with JPEG as a fallback.
+- **See the screen live** in H.264 video at 30 frames a second, up to 1920 wide through the hub and up to 3840 on a direct link. JPEG pictures are the fallback.
 - **Control mouse and keyboard.** On a phone the screen works like a trackpad: slide to move, tap to click, double tap, two-finger tap or a long press for right click, two-finger scroll, double tap and hold to drag. Slow slides move the pointer finely and a magnifier shows the exact spot. There is also a Touch mode that works like a phone screen: tap to click, swipe to scroll (it glides on), rest a finger to aim with a magnifier and let go to click exactly there, tap with two fingers for a right click, tap and then slide to drag.
 - **Type** with the phone keyboard, plus a key row with Esc, Tab, arrows, Del and sticky Cmd / Ctrl / Opt / Shift (tap twice to keep one down).
 - **Apps list.** See what is running on the Mac and switch to it, or search everything installed and open it with one tap.
 - **Sound.** Tap Sound to hear what the Mac plays on your phone or iPad. The Mac keeps playing on its own speakers too. Needs macOS 13 or newer on the computer and iOS 26 (or a current Chrome, Edge or Safari) on the viewer.
 - **Mic.** Tap Mic to use your phone's or iPad's microphone on the Mac. Your voice is played into a virtual sound device there (BlackHole by default, `brew install blackhole-2ch`; another device can be named with `"micDevice"` in `config.json`). In Zoom, Meet and other apps on the Mac, pick that device as the microphone. While Mic is on, the Mac's sound input is switched to that device by itself, and switched back when you stop, so dictation and voice buttons on the Mac hear you with nothing to change by hand (`"micSwitchInput": false` in `config.json` turns this off). One viewer talks at a time.
 - **Pinch to zoom** and pan around the picture, or double tap with two fingers to zoom in on the pointer and back.
-- **Copy and paste** text between the phone and the computer.
+- **Copy and paste** text in any language between the phone and the computer. One tap on Copy puts what is selected on the computer on the phone's clipboard.
 - **Write** a longer text on the phone first, check it, then put it on the computer in one go, with or without Return.
 - **Send and fetch files** in the computer's home folder (up to 200 MB each, never overwrites).
 - **Pick a monitor** when the computer has more than one.
@@ -47,7 +61,32 @@ flowchart LR
     F --> S --> I
 ```
 
-There are three parts.
+There are three parts: the **host** on the computer, the **hub** on a small server, and the **viewer** on your phone or in a browser.
+
+### From opening the app to seeing the screen
+
+1. The host starts when you log in to the Mac and connects **out** to the hub. It stays connected and waits. Nothing is captured while nobody is watching.
+2. You open the app or the website and log in with your password and a 6-digit code. The hub shows your computers.
+3. You pick one. The viewer opens a WebSocket to the hub, and the hub tells the computer that somebody is watching.
+4. The host wakes the display, starts ffmpeg and sends the picture. The hub passes it on to the viewer, which decodes it and draws it.
+5. Your taps, keys, text and voice go the other way: viewer, hub, host. The host hands taps and keys to a small helper that moves the real pointer and types the real keys.
+6. When the last viewer leaves, the capture stops.
+
+With the **Fast** button steps 3 to 5 go straight to the computer over Tailscale and skip the hub.
+
+### When the connection drops
+
+- The viewer notices within about 6 seconds, says "Connection lost. Reconnecting..." and connects again by itself. Sound and Mic come back too.
+- A file transfer that was cut off stops and says so. Tap the file to start again.
+- Text in the Write box is kept on the phone until it was sent.
+
+### Talking to an AI chat on the computer
+
+1. Tap **Mic**. The phone's voice goes to the Mac and into a virtual sound device.
+2. The host makes that device the Mac's microphone, so the dictation button in the AI app hears you. No setting has to be changed by hand.
+3. Tap Mic again and the Mac gets its own microphone back.
+
+Or tap **Write**, type the prompt on the phone, check it, and send it with **Insert + Return**.
 
 ### 1. Host (`server.js`, runs on the computer)
 
@@ -61,7 +100,7 @@ There are three parts.
 ### 2. Hub (`hub/hub.js`, runs on a small server)
 
 - One login for you: password (scrypt hash) plus a 6-digit authenticator code (TOTP). Codes work once.
-- Five wrong tries block that address for 15 minutes. Sessions last 30 days and are stored as hashes.
+- Five wrong tries block that address for 15 minutes. Sessions last 30 days and are stored as hashes. A new password ends every old login within half a minute, on the hub and on the computers connected to it.
 - Each computer has its own device key. Only the hash is stored on the hub.
 - Shows your computers with online / offline state and relays traffic between a viewer and a host.
 - Only relays a fixed list of message types.
@@ -83,13 +122,14 @@ Two modes. The host picks one and changes level without restarting.
 | H.264 video | Every viewer can decode it (WebCodecs, on HTTPS or localhost) | Low 960 px / 0.35 Mbit/s, Medium 1280 / 0.9, HD 1920 / 2.5, HD+ 1920 / 6 |
 | JPEG pictures | Fallback: plain HTTP, old browsers, decoder errors, Windows host | Low 6 fps up to HD 30 fps |
 
-- **All levels are encoded at the same time**, so changing level is instant. Video switches on the next keyframe.
+- **Only the level in use is encoded.** One ffmpeg has a branch for every video level, and the others are paused. On my MacBook this took Ultra HD from about 240% CPU to about 90%. The next level starts with a keyframe within about 0.15 seconds, and the old one runs until then, so the picture does not stop.
+- **A whole picture on request.** A viewer that just joined or lost a frame asks for a keyframe and gets one in about 0.1 seconds.
 - **Adapts to the network.** Once a second the host pings each viewer on the same connection as the picture. Late answers step the quality down, five good seconds step it up. A slow viewer gets fewer frames instead of a frozen screen.
 - **Low delay.** x264 with `-preset ultrafast -tune zerolatency`, screen captured at 60 a second and 30 sent, frames forwarded as soon as they are complete. On my MacBook a change on screen leaves the host about 76 ms later. The hardware encoder took about 300 ms because it holds frames back; `"encoder": "hardware"` selects it anyway if you prefer less CPU.
 - The toolbar shows the level and the network round trip, for example `HD+ video · 12 ms`.
 - **Ultra HD on a direct link.** When every viewer is connected straight to the computer (the fast direct link below, for example from another room on the same Wi-Fi) and nobody through the hub, one more level is added: the screen's full sharpness up to 3840 px wide at 24 Mbit/s. The host climbs to it only while the network keeps up. `"ultra": false` in `config.json` turns it off.
 
-Binary messages start with one byte: `1` JPEG, `2` video keyframe, `3` video frame.
+Binary messages start with one byte: `1` JPEG, `2` video keyframe, `3` video frame, `4` sound (Opus, 20 ms each). From the viewer, binary messages are its microphone (16-bit mono samples).
 
 ## The fast direct link
 
@@ -109,7 +149,7 @@ npm install
 npm start
 ```
 
-Open `http://localhost:8790`. The host listens on this computer only; the hub and the Tailscale link reach it from there. To open it to your local network as well (plain http, so only on a network you trust), set `"lan": true` in `config.json`. On first run the host writes a `config.json` with a random password. See `config.example.json` for all settings.
+Open `http://localhost:8790`. The host listens on this computer only; the hub and the Tailscale link reach it from there. To open it to your local network as well (plain http, so only on a network you trust), set `"lan": true` in `config.json`. On first run the host writes a `config.json` with a random password. `config.example.json` shows how the file looks, and the settings are listed [below](#settings).
 
 macOS asks for two permissions (System Settings > Privacy & Security): **Screen Recording** and **Accessibility**. Restart the host after allowing them.
 
@@ -120,6 +160,25 @@ Start at every login:
 ```
 
 This copies the app to `~/Library/Application Support/RemoteDesk` and adds a LaunchAgent. `./install-autostart.sh remove` turns it off.
+
+### Settings
+
+All of them go in `config.json` on the computer. Restart the host after a change.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `port` | `8790` | Port of the host |
+| `password` | made for you | Login for opening the computer directly, without the hub |
+| `hub` | none | Address of your hub and this computer's device key |
+| `direct` | none | The computer's own `https://...ts.net` address, for the Fast button |
+| `lan` | `false` | `true` opens the host to the local network |
+| `lockAfter` | off | Lock the Mac this many minutes after the last viewer left |
+| `maxWidth` | `1920` | Widest picture, except for the Ultra HD level |
+| `ultra` | `true` | `false` turns off the Ultra HD level on a direct link |
+| `video` | `true` | `false` sends JPEG pictures only |
+| `encoder` | x264 | `"hardware"` uses the Mac's video encoder: less CPU, more delay |
+| `micDevice` | `BlackHole` | Virtual sound device that Mic plays into |
+| `micSwitchInput` | `true` | `false` leaves the Mac's sound input alone |
 
 ### Hub on a server
 
@@ -179,9 +238,9 @@ Shows a test pattern instead of the real screen and sends no mouse or keyboard i
 
 ## Limits
 
-- The computer must be on, logged in and awake. A closed laptop lid sleeps it.
-- No sound.
-- The lock screen and (on Windows) admin prompts cannot be controlled.
+- The computer must be on and logged in. After a restart the host runs only once somebody has logged in to the Mac.
+- A closed laptop lid puts the Mac to sleep, unless an external display and power are connected. Leave the lid open and the charger in.
+- Sound and Mic work with a Mac as the computer, not with Windows. Admin prompts on Windows cannot be controlled.
 - Android: no native file save or clipboard yet; tested only in an emulator.
 - One screen capture at a time per computer.
 
@@ -196,7 +255,8 @@ ios/                   iPhone / iPad app
 android/               Android app
 mac/                   Mac status app
 install-autostart.sh   run the host at login on macOS
-config.example.json    all host settings, with placeholders
+config.example.json    example settings, with placeholders
+docs/                  screenshots for this page
 ```
 
 ## Built with

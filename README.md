@@ -204,13 +204,14 @@ The proxy must set `X-Real-IP` to the visitor's address itself, replacing whatev
 ### iPhone app
 
 1. Put your Apple team ID in `ios/team.local` (one line; this file is not in git).
-2. Plug in the iPhone and run `./ios/install-to-iphone.sh`.
+2. Put your hub's address in `ios/hub.local` (one line, like `https://your-hub.example.com`; also not in git). Without it the app asks for an address the first time.
+3. Plug in the iPhone and run `./ios/install-to-iphone.sh`.
 
-With a free Apple ID the app works for 7 days; run the script again to renew. The app shows a reminder when 3 days or less are left. Change the default hub address in `ios/RemoteDesk/RemoteDeskApp.swift`.
+With a free Apple ID the app works for 7 days; run the script again to renew. The app shows a reminder when 3 days or less are left.
 
 ### Android app
 
-Open the `android` folder in Android Studio and press Run. Change the default hub address in `MainActivity.java`.
+Put `hub.address=https://your-hub.example.com` in `android/local.properties` (not in git), open the `android` folder in Android Studio and press Run.
 
 ### Mac status app
 

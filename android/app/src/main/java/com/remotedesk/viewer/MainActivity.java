@@ -40,7 +40,6 @@ public class MainActivity extends Activity {
     private String url;          // the host page being shown
     private boolean failed;
     // The hub shows the list of computers. A direct address (Tailscale or Wi-Fi) can be typed instead.
-    private static final String HUB = "https://desk.techistbd.com";
     private static final String KEY = "hubAddress";
 
     @Override
@@ -58,7 +57,7 @@ public class MainActivity extends Activity {
         root.addView(setup, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
 
-        String address = prefs.getString(KEY, HUB);
+        String address = prefs.getString(KEY, getString(R.string.hub_address));
         if (hostUrl(address) == null) showSetup(address); else connect(address);
     }
 
@@ -202,7 +201,7 @@ public class MainActivity extends Activity {
         box.addView(text("Remote Desk", 24, Color.WHITE));
         box.addView(text("Address", 14, Color.LTGRAY));
         addressBox = new EditText(this);
-        addressBox.setHint(HUB);
+        addressBox.setHint("https://your-hub.example.com");
         addressBox.setSingleLine(true);
         addressBox.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         addressBox.setImeOptions(EditorInfo.IME_ACTION_GO);
@@ -214,7 +213,7 @@ public class MainActivity extends Activity {
         go.setText("Connect");
         go.setOnClickListener(v -> connect(addressBox.getText().toString()));
         box.addView(go, new LinearLayout.LayoutParams(-1, -2));
-        box.addView(text("Leave it as desk.techistbd.com to see all your computers. Or type one computer's own address, like 100.1.2.3:8790 (needs Tailscale).", 13, Color.GRAY));
+        box.addView(text("Type your hub's address to see all your computers. Or type one computer's own address, like 100.1.2.3:8790 (needs Tailscale).", 13, Color.GRAY));
         return box;
     }
 
@@ -230,7 +229,7 @@ public class MainActivity extends Activity {
         statusButtons.setGravity(Gravity.CENTER);
         Button change = new Button(this);
         change.setText("Change address");
-        change.setOnClickListener(v -> showSetup(prefs.getString(KEY, HUB)));
+        change.setOnClickListener(v -> showSetup(prefs.getString(KEY, getString(R.string.hub_address))));
         Button retry = new Button(this);
         retry.setText("Retry");
         retry.setOnClickListener(v -> load());

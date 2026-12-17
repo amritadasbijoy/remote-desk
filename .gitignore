@@ -6,6 +6,7 @@ first-login.txt
 host.log
 mic-prev.txt
 ios/team.local
+ios/hub.local
 android/local.properties
 *.keystore
 *.jks

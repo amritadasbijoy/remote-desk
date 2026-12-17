@@ -10,7 +10,8 @@ struct RemoteDeskApp: App {
 
 struct RootView: View {
     // The hub shows the list of computers. A direct address (Tailscale or Wi-Fi) can be typed instead.
-    @AppStorage("hubAddress") private var address = "https://desk.techistbd.com"
+    // It starts with the address from ios/hub.local. Without one the app asks for an address first.
+    @AppStorage("hubAddress") private var address = Bundle.main.object(forInfoDictionaryKey: "HubAddress") as? String ?? ""
     @State private var editing = false
 
     var body: some View {

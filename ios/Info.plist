@@ -2,6 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- Your hub's address. install-to-iphone.sh fills it in from ios/hub.local, which is not in git. -->
+	<key>HubAddress</key>
+	<string>$(HUB_ADDRESS)</string>
 	<!-- The host is plain HTTP inside Tailscale or home Wi-Fi, so HTTP must be allowed. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>

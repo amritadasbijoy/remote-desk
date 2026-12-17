@@ -9,6 +9,9 @@ if [ -z "$DEVICE" ]; then echo "No ${1:-iPhone or iPad} found. Plug it in with U
 # Your Apple team ID lives in ios/team.local (one line, not in git). Find it in Xcode > Settings > Accounts.
 TEAM=$(cat team.local 2>/dev/null | tr -d '[:space:]' || true)
 if [ -z "$TEAM" ]; then echo "Put your Apple team ID in ios/team.local first."; exit 1; fi
+# The address the app opens, for example https://your-hub.example.com, lives in ios/hub.local (one line, not in git).
+HUB=$(cat hub.local 2>/dev/null | tr -d '[:space:]' || true)
+if [ -z "$HUB" ]; then echo "Note: no ios/hub.local, so the app will ask for an address."; fi
 BUILD=$(mktemp -d)
 # Xcode keeps using the signing file it already has, and the 7 days count from the day that file was made. So this
 # app's own file is put aside first and Xcode gets a new one. If the build fails, the old file comes back.
@@ -24,7 +27,7 @@ finish() {
 trap finish EXIT
 echo "Building..."
 xcodebuild -project RemoteDesk.xcodeproj -scheme RemoteDesk -configuration Debug -destination "id=$DEVICE" \
-  -derivedDataPath "$BUILD" -allowProvisioningUpdates DEVELOPMENT_TEAM="$TEAM" build 2>&1 | grep -E " error|BUILD (SUCCEEDED|FAILED)" || true
+  -derivedDataPath "$BUILD" -allowProvisioningUpdates DEVELOPMENT_TEAM="$TEAM" HUB_ADDRESS="$HUB" build 2>&1 | grep -E " error|BUILD (SUCCEEDED|FAILED)" || true
 APP="$BUILD/Build/Products/Debug-iphoneos/RemoteDesk.app"
 [ -d "$APP" ] || { echo "Build failed."; exit 1; }
 echo "Installing on the device..."

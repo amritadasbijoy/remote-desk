@@ -2,6 +2,11 @@ plugins {
     id 'com.android.application'
 }
 
+// Your hub's address: hub.address=https://your-hub.example.com in android/local.properties (not in git).
+def local = new Properties()
+def localFile = rootProject.file('local.properties')
+if (localFile.exists()) localFile.withInputStream { local.load(it) }
+
 android {
     namespace 'com.remotedesk.viewer'
     compileSdk 36
@@ -12,6 +17,7 @@ android {
         targetSdk 36
         versionCode 1
         versionName '1.0'
+        resValue 'string', 'hub_address', local.getProperty('hub.address', '')
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

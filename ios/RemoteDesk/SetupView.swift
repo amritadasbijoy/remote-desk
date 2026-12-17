@@ -9,7 +9,7 @@ struct SetupView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Remote Desk").font(.title2.bold())
             Text("Address").font(.subheadline).foregroundStyle(.secondary)
-            TextField("https://desk.techistbd.com", text: $address)
+            TextField("https://your-hub.example.com", text: $address)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -21,7 +21,7 @@ struct SetupView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(hostURL(address) == nil)
-            Text("Leave it as desk.techistbd.com to see all your computers. Or type one computer's own address, like 100.1.2.3:8790 (needs Tailscale).")
+            Text("Type your hub's address to see all your computers. Or type one computer's own address, like 100.1.2.3:8790 (needs Tailscale).")
                 .font(.footnote).foregroundStyle(.secondary)
         }
         .padding(24)
